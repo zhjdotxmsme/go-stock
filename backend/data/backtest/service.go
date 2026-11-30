@@ -350,6 +350,15 @@ func (s *Service) StartHistoricalSync(years int) error {
 		created++
 	}
 
+	// 基准指数不入 AllStockInfo（股票清单无 000300），但它缺位时 khunter 风险档
+	// （沪深300 VaR）按数据不足保守回退「注意」，入选门槛隐性 +5、且从未真实分档。
+	// adjusted=false：marketRisk 读的是不复权序列，指数本身也无所谓复权。
+	if err := history.CreateSyncTask(ctx, "sh000300", "day", startDate, endDate, false); err != nil {
+		logger.SugaredLogger.Errorf("create benchmark index sync task failed: %v", err)
+	} else {
+		created++
+	}
+
 	logger.SugaredLogger.Infof("historical sync: queued %d, skipped %d already up-to-date (%d years)", created, skipped, years)
 
 	startSyncWorkers()
