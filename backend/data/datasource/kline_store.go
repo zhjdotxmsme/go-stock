@@ -114,11 +114,24 @@ func (s *KLineStore) QueryKLinesPreferAdjusted(ctx context.Context, stockCode, p
 // 峰值会停在几周前，数据管理就会显示成数据只到那天。
 // 规则：计数达到 minDistinct，且不少于峰值的 90%，这些日子里取最晚的一个。
 func (s *KLineStore) LatestMarketTradeDate(ctx context.Context, lookbackDays, minDistinct int) string {
+	if dates := s.RecentMarketTradeDates(ctx, lookbackDays, minDistinct, 1); len(dates) > 0 {
+		return dates[0]
+	}
+	return fallbackLastWeekday()
+}
+
+// RecentMarketTradeDates 与 LatestMarketTradeDate 同一资格口径（≥minDistinct 且
+// ≥峰值 90%），返回最近 limit 个达标交易日，按日期降序。供调用方从最近市场日
+// 向前找首个满足其他条件（如日K同步就绪）的日期；无达标日返回 nil。
+func (s *KLineStore) RecentMarketTradeDates(ctx context.Context, lookbackDays, minDistinct, limit int) []string {
 	if lookbackDays <= 0 {
 		lookbackDays = 45
 	}
 	if minDistinct <= 0 {
 		minDistinct = 500
+	}
+	if limit <= 0 {
+		limit = 10
 	}
 	end := timeutil.DateStr(time.Now().AddDate(0, 0, 1))
 	start := timeutil.DaysAgoStr(lookbackDays)
@@ -136,7 +149,7 @@ WHERE period IN ('day','101') AND adjusted = 1
   AND substr(trade_date, 1, 10) >= '1990-01-01'
 GROUP BY 1`, start, end).Scan(&rows).Error
 	if err != nil || len(rows) == 0 {
-		return fallbackLastWeekday()
+		return nil
 	}
 	var peak int64
 	for _, r := range rows {
@@ -148,19 +161,18 @@ GROUP BY 1`, start, end).Scan(&rows).Error
 	if floor := peak * 9 / 10; floor > need {
 		need = floor
 	}
-	best := ""
+	dates := make([]string, 0, len(rows))
 	for _, r := range rows {
 		if r.TradeDate == "" || r.C < need {
 			continue
 		}
-		if r.TradeDate > best {
-			best = r.TradeDate
-		}
+		dates = append(dates, r.TradeDate)
 	}
-	if best == "" {
-		return fallbackLastWeekday()
+	sort.Sort(sort.Reverse(sort.StringSlice(dates)))
+	if len(dates) > limit {
+		dates = dates[:limit]
 	}
-	return best
+	return dates
 }
 
 // PurgeInvalidTradeDates 删掉无法当作交易日的存量行。

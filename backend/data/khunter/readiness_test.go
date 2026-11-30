@@ -11,6 +11,7 @@ import (
 	"go-stock/backend/data/khunter/risk"
 	"go-stock/backend/db"
 	"go-stock/backend/models"
+	"go-stock/backend/util/timeutil"
 )
 
 // Task 11 同步完成前置条件：确认只允许在日K同步真正完成后运行。
@@ -322,5 +323,65 @@ func TestConfirmEngineReportsDiagnosticWhenSyncIncomplete(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "running=1") {
 		t.Fatalf("诊断缺少 running 计数: %v", err)
+	}
+}
+
+// fallbackSeed 构造 500 只股票的完整就绪日：断点与K线都停在 readyDay。
+// 500 是 fallbackToReadyTradeDate 里 RecentMarketTradeDates 的 minDistinct 下限。
+func fallbackSeed(t *testing.T, readyDay string) {
+	t.Helper()
+	setupTestDB(t)
+	if err := db.Dao.AutoMigrate(&models.KLineSyncLog{}, &models.KLineBar{}); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 500 {
+		code := fmt.Sprintf("sh%06d", 600000+i)
+		seedSyncLog(t, code, "done", readyDay)
+		if err := db.Dao.Create(&models.KLineBar{
+			StockCode: code, Period: "day", TradeDate: readyDay, Adjusted: true, Close: 1,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// 盘中手动运行指向当日（分析中心日期选择器自动带最近观察日）时，当日 bar 尚不存在，
+// 确认必然整体跳过；目标日未就绪且无未完成同步任务时，应回退到最近一个就绪的市场交易日。
+func TestFallbackToReadyTradeDateRollsBack(t *testing.T) {
+	now := time.Now()
+	readyDay := timeutil.DateStr(now.AddDate(0, 0, -3))
+	target := timeutil.DateStr(now)
+	fallbackSeed(t, readyDay)
+
+	got, from := fallbackToReadyTradeDate(context.Background(), target, now)
+	if got != readyDay || from != target {
+		t.Fatalf("应回退到 %s（来源 %s），实际 %s/%q", readyDay, target, got, from)
+	}
+}
+
+// 存在未完成同步任务时所有日期被同一批任务阻断，回退无意义：
+// 必须保持原日期，走"确认跳过"诊断（等待同步完成后下一触发再确认）。
+func TestFallbackKeepsDateWhenSyncTasksActive(t *testing.T) {
+	now := time.Now()
+	readyDay := timeutil.DateStr(now.AddDate(0, 0, -3))
+	target := timeutil.DateStr(now)
+	fallbackSeed(t, readyDay)
+	seedSyncLog(t, "sz000001", "pending", readyDay)
+
+	got, from := fallbackToReadyTradeDate(context.Background(), target, now)
+	if got != target || from != "" {
+		t.Fatalf("有未完成任务时不得回退，实际 %s/%q", got, from)
+	}
+}
+
+// 目标日已就绪时不回退（收盘同步完成后的正常运行路径）。
+func TestFallbackNoopWhenTargetReady(t *testing.T) {
+	now := time.Now()
+	readyDay := timeutil.DateStr(now.AddDate(0, 0, -3))
+	fallbackSeed(t, readyDay)
+
+	got, from := fallbackToReadyTradeDate(context.Background(), readyDay, now)
+	if got != readyDay || from != "" {
+		t.Fatalf("目标日就绪不得回退，实际 %s/%q", got, from)
 	}
 }

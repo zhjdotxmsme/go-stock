@@ -62,6 +62,8 @@ type PipelineResult struct {
 	// Readiness 当日日K同步就绪结论（确认前置条件）；Completed=false 时确认被
 	// 跳过但盘中观察照常保存（observe-only），Reason 为诊断信息
 	Readiness *DataReadiness `json:"readiness,omitempty"`
+	// FallbackFrom 请求日未就绪时实际回退前的日期；空表示未回退
+	FallbackFrom string `json:"fallbackFrom,omitempty"`
 	// 观察/确认会计（运行汇总同名字段一并持久化）
 	InvalidDataCount int `json:"invalidDataCount"` // 数据闸门不放行观察的候选数
 	IntradayCount    int `json:"intradayCount"`    // 以盘中/未同步数据保存的观察数
@@ -108,6 +110,34 @@ func resolveTradeDateAsOf(tradeDate string, now time.Time) string {
 
 func resolveTradeDate(tradeDate string) string {
 	return resolveTradeDateAsOf(tradeDate, time.Time{})
+}
+
+// fallbackToReadyTradeDate 目标日日K未就绪时，回退到最近一个就绪的市场交易日。
+// 盘中手动运行常指向当日（分析中心日期选择器自动带最近观察日），而当日的 bar
+// 要收盘同步后才存在，确认必然整体跳过、用户看到的永远是"跑不出数据"；回退让
+// 这类运行落在最近可确认的交易日正常出结果。存在未完成同步任务时所有日期都被
+// 同一批任务阻断，回退无意义，保持原日期走"确认跳过"诊断。研究模式不经过此函数。
+// 返回 (实际运行日, 回退来源日)；未回退时来源为空。
+func fallbackToReadyTradeDate(ctx context.Context, tradeDate string, now time.Time) (string, string) {
+	if db.Dao == nil || tradeDate == "" {
+		return tradeDate, ""
+	}
+	r := ComputeDataReadiness(ctx, tradeDate, now)
+	if r.Completed {
+		return tradeDate, ""
+	}
+	if r.Pending > 0 || r.Running > 0 || r.Failed > 0 {
+		return tradeDate, ""
+	}
+	for _, d := range datasource.NewKLineStore().RecentMarketTradeDates(ctx, 45, 500, 10) {
+		if d >= tradeDate {
+			continue
+		}
+		if rr := ComputeDataReadiness(ctx, d, now); rr.Completed {
+			return d, tradeDate
+		}
+	}
+	return tradeDate, ""
 }
 
 func hasBarOnDate(bars []models.KLineBar, tradeDate string) bool {
@@ -313,6 +343,15 @@ func RunPipelineWithOptions(ctx context.Context, opts PipelineOptions) (*Pipelin
 		now = time.Now()
 	}
 	tradeDate := resolveTradeDateAsOf(opts.TradeDate, now)
+	fallbackFrom := ""
+	if mode == RunModeLive {
+		var from string
+		tradeDate, from = fallbackToReadyTradeDate(ctx, tradeDate, now)
+		if from != "" {
+			fallbackFrom = from
+			logger.SugaredLogger.Infof("khunter %s 日K未就绪，回退至最近就绪交易日 %s", from, tradeDate)
+		}
+	}
 	logger.SugaredLogger.Infof("khunter pipeline start: mode=%s tradeDate=%s (input=%q)", mode, tradeDate, opts.TradeDate)
 	if err := EnsureMigrate(); err != nil {
 		return nil, err
@@ -321,7 +360,7 @@ func RunPipelineWithOptions(ctx context.Context, opts PipelineOptions) (*Pipelin
 	if mode == RunModeResearch {
 		return runResearchPipeline(ctx, repo, tradeDate, now)
 	}
-	return runLivePipeline(ctx, repo, tradeDate, now)
+	return runLivePipeline(ctx, repo, tradeDate, now, fallbackFrom)
 }
 
 // tradeDateWindowStart 确认/退出引擎共用的交易日序列窗口起点。
@@ -354,13 +393,17 @@ func tradeDateWindowStart(tradeDate string, holdings []models.KhunterHunting, pe
 
 // runLivePipeline 实时生产运行：写信号/评分/风险档/狩猎池/运行汇总。
 // 评分前先把基本面和板块输入落时点快照，供历史研究按时点回读。
-func runLivePipeline(ctx context.Context, repo *Repo, tradeDate string, now time.Time) (res *PipelineResult, err error) {
+// fallbackFrom 非空表示请求日未就绪、本次实际运行在回退日，汇总消息必须写明。
+func runLivePipeline(ctx context.Context, repo *Repo, tradeDate string, now time.Time, fallbackFrom string) (res *PipelineResult, err error) {
 	started := time.Now()
-	res = &PipelineResult{TradeDate: tradeDate}
+	res = &PipelineResult{TradeDate: tradeDate, FallbackFrom: fallbackFrom}
 	defer func() {
 		duration := time.Since(started)
 		status := "success"
 		message := "运行完成"
+		if fallbackFrom != "" {
+			message = fmt.Sprintf("运行完成（%s 日K未就绪，已回退至 %s）", fallbackFrom, tradeDate)
+		}
 		if res.Readiness != nil && !res.Readiness.Completed {
 			// 同步未完成：观察已保存，确认整体跳过；诊断必须完整透出到运行汇总与事件
 			message = "运行完成；确认跳过: " + RequireConfirmationReadiness(*res.Readiness).Error()

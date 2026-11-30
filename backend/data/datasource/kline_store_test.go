@@ -156,6 +156,34 @@ func TestLatestMarketTradeDatePrefersLatestBroadDay(t *testing.T) {
 	assert.Equal(t, newer, got, "覆盖面接近峰值时取最近一天，而不是股票数略多的更早一天，也不是单只离群或 0001-01-01")
 }
 
+func TestRecentMarketTradeDatesReturnsQualifiedDaysDescending(t *testing.T) {
+	orig := db.Dao
+	db.Dao = setupInMemoryDB(t)
+	defer func() { db.Dao = orig }()
+
+	d1 := timeutil.DateStr(time.Now().AddDate(0, 0, -5))
+	d2 := timeutil.DateStr(time.Now().AddDate(0, 0, -3))
+	sparse := timeutil.DateStr(time.Now().AddDate(0, 0, -1))
+	for i := range 10 {
+		code := fmt.Sprintf("sh6000%02d", i)
+		for _, d := range []string{d1, d2} {
+			require.NoError(t, db.Dao.Create(&models.KLineBar{
+				StockCode: code, Period: "day", TradeDate: d, Adjusted: true, Close: 1,
+			}).Error)
+		}
+	}
+	// 稀疏日（单只超前同步）不得入选市场日序列
+	require.NoError(t, db.Dao.Create(&models.KLineBar{
+		StockCode: "sh600519", Period: "day", TradeDate: sparse, Adjusted: true, Close: 1,
+	}).Error)
+
+	store := NewKLineStore()
+	got := store.RecentMarketTradeDates(context.Background(), 45, 1, 10)
+	assert.Equal(t, []string{d2, d1}, got, "降序返回覆盖达标的市场日，稀疏日排除")
+	assert.Equal(t, d2, store.LatestMarketTradeDate(context.Background(), 45, 1),
+		"LatestMarketTradeDate 与降序序列首日一致")
+}
+
 func TestPurgeInvalidTradeDates(t *testing.T) {
 	orig := db.Dao
 	db.Dao = setupInMemoryDB(t)
