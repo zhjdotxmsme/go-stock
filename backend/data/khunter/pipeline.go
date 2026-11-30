@@ -139,6 +139,8 @@ func setStep(s string) { pipelineStepVal.Store(s) }
 // IsRunning 流水线主流程或 Kronos 批量预测旁路是否在跑
 func IsRunning() bool { return pipelineRunning.Load() || kronosRunning.Load() }
 
+func KronosFactorRunning() bool { return kronosRunning.Load() }
+
 // CurrentStep 当前阶段；空闲时返回空字符串
 func CurrentStep() string {
 	if v, ok := pipelineStepVal.Load().(string); ok {
@@ -614,6 +616,7 @@ func runLivePipeline(ctx context.Context, repo *Repo, tradeDate string, now time
 		}
 	}
 
+	setStep("confirm")
 	if len(pending) > 0 && len(tradeDates) > 0 {
 		if confirmErr := RequireConfirmationReadiness(readiness); confirmErr != nil {
 			// 日K同步未完成：盘中观察已保存（observe-only），确认不得运行；

@@ -1,125 +1,137 @@
 <template>
-  <div class="pipeline-table">
-    <n-data-table
-      :columns="columns"
-      :data="rows"
-      :loading="loading"
-      size="small"
-      :row-key="(r: RecommendRow) => r.code"
-    />
-    <!-- 展开详情面板 -->
-    <PipelineDetail
-      v-if="expandedCode"
-      :code="expandedCode"
-      :signal-date="expandedSignalDate"
-      :visible="true"
-      @close="emit('expand', '')"
-    />
-  </div>
+  <n-data-table
+    :columns="columns"
+    :data="rows"
+    :loading="loading"
+    size="small"
+    :row-key="rowKey"
+    :expanded-row-keys="expandedKeys"
+    @update:expanded-row-keys="onExpand"
+  />
 </template>
 
 <script setup lang="ts">
-import { h, ref, watch, computed } from 'vue'
-import { NButton, NTag, NText, NIcon } from 'naive-ui'
+import { h, ref, watch } from 'vue'
+import { NButton, NTag, NText, NTooltip } from 'naive-ui'
 import type { DataTableColumns } from 'naive-ui'
-import { ChevronDownOutline, ChevronUpOutline } from '@vicons/ionicons5'
 import PipelineDetail from './PipelineDetail.vue'
-import type { RecommendRow } from './recommend'
-import { rowSubtitle } from './recommend'
+import { formatChangePct, rowSubtitle, type RecommendRow } from './recommend'
 
 const props = defineProps<{
   rows: RecommendRow[]
   loading: boolean
-  expandedCode: string
 }>()
 
 const emit = defineEmits<{
-  (e: 'expand', code: string): void
+  (e: 'predict', row: RecommendRow): void
 }>()
 
-// 找到展开行的 signalDate
-const expandedSignalDate = computed(() => {
-  const row = props.rows.find(r => r.code === props.expandedCode)
-  return row?.signalDate || ''
+const expandedKeys = ref<string[]>([])
+
+// 数据变化时清空展开状态
+watch(() => props.rows, () => {
+  expandedKeys.value = []
 })
+
+function rowKey(row: RecommendRow): string {
+  return `${row.code}|${row.signalDate}`
+}
+
+function onExpand(keys: string[]) {
+  expandedKeys.value = keys
+}
 
 const columns: DataTableColumns<RecommendRow> = [
   {
-    title: '代码',
-    key: 'code',
-    width: 96,
+    type: 'expand',
+    expandable: () => true,
+    renderExpand: (row) => h(PipelineDetail, {
+      code: row.code,
+      signalDate: row.signalDate,
+    }),
+  },
+  { title: '代码', key: 'code', width: 96 },
+  { title: '名称', key: 'name', width: 100 },
+  { title: '信号日', key: 'signalDate', width: 110 },
+  {
+    title: '综合评分',
+    key: 'blendedScore',
+    width: 90,
+    sorter: (a, b) => a.blendedScore - b.blendedScore,
     render(row) {
-      return h('span', [
-        h(
-          NButton,
-          {
-            size: 'tiny',
-            quaternary: true,
-            onClick: () => emit('expand', row.code),
-          },
-          {
-            icon: () =>
-              h(NIcon, null, {
-                default: () =>
-                  props.expandedCode === row.code
-                    ? h(ChevronUpOutline)
-                    : h(ChevronDownOutline),
-              }),
-          }
-        ),
-        h('span', { style: 'margin-left: 4px' }, row.code),
-      ])
+      return h('span', { style: 'font-weight:600' }, row.blendedScore.toFixed(2))
     },
   },
-  { title: '名称', key: 'name', width: 96 },
-  { title: '信号日', key: 'signalDate', width: 110 },
-  { title: '状态', key: 'status', width: 80 },
-  { title: '评分', key: 'score', width: 72 },
   {
     title: 'Kronos',
     key: 'factor',
-    width: 130,
+    width: 110,
     render(row) {
-      if (row.hasFactor) {
-        return h(
-          NTag,
-          { size: 'tiny', type: 'info' },
-          { default: () => `${row.factorScore} × ${row.factorWeight}` }
-        )
+      if (row.degraded) {
+        return h(NTag, { size: 'small', type: 'warning' }, { default: () => '降级' })
       }
-      const sub = rowSubtitle(row)
-      return sub
-        ? h(NText, { depth: 3 }, { default: () => sub })
-        : h(NText, { depth: 3 }, { default: () => '—' })
+      if (row.hasFactor) {
+        return h(NText, { depth: 3, style: 'font-size:12px' }, {
+          default: () => `${row.factorScore?.toFixed(2)} × ${row.factorWeight?.toFixed(2)}`,
+        })
+      }
+      return h(NText, { depth: 3 }, { default: () => '无因子' })
     },
   },
   {
-    title: '综合',
-    key: 'blendedScore',
+    title: 'AI预测',
+    key: 'aiPred',
+    width: 90,
+    render(row) {
+      if (row.hasForecast) {
+        return h(NText, { depth: 3 }, { default: () => formatChangePct(row.forecastChangePct) })
+      }
+      return h(NText, { depth: 3 }, { default: () => '—' })
+    },
+  },
+  {
+    title: '状态',
+    key: 'status',
     width: 80,
-    sorter: (a, b) => a.blendedScore - b.blendedScore,
-    defaultSortOrder: 'descend',
+    render(row) {
+      const map: Record<string, { type: 'success' | 'warning' | 'default' | 'error'; label: string }> = {
+        pending: { type: 'warning', label: '观察中' },
+        confirmed: { type: 'success', label: '已确认' },
+        expired: { type: 'default', label: '已过期' },
+        rejected: { type: 'error', label: '已拒绝' },
+        观察中: { type: 'warning', label: '观察中' },
+        已确认: { type: 'success', label: '已确认' },
+        已过期: { type: 'default', label: '已过期' },
+        已拒绝: { type: 'error', label: '已拒绝' },
+      }
+      const cfg = map[row.status] || { type: 'default' as const, label: row.status }
+      return h(NTag, { size: 'small', type: cfg.type }, { default: () => cfg.label })
+    },
+  },
+  {
+    title: '说明',
+    key: 'subtitle',
+    minWidth: 140,
+    render(row) {
+      const sub = rowSubtitle(row)
+      if (!sub) return ''
+      return h(NText, { depth: 3, style: 'font-size:12px' }, { default: () => sub })
+    },
   },
   {
     title: '操作',
-    key: 'op',
-    width: 100,
+    key: 'actions',
+    width: 90,
     render(row) {
-      return h(
-        NButton,
-        {
+      return h(NTooltip, null, {
+        default: () => '触发 AI 预测',
+        trigger: () => h(NButton, {
           size: 'tiny',
-          onClick: () => emit('expand', row.code),
-        },
-        { default: () => (props.expandedCode === row.code ? '收起' : '详情') }
-      )
+          secondary: true,
+          onClick: () => emit('predict', row),
+        }, { default: () => '预测' }),
+      })
     },
   },
 ]
 </script>
-
-<style scoped>
-.pipeline-table {
-  width: 100%;
-}
-</style>

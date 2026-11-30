@@ -1,7 +1,26 @@
 // 推荐视图纯函数：与服务端口径一致（后端 round2），便于单测。
 
-export const ANALYSIS_TABS = ['recommend', 'khunter', 'workbench', 'kline', 'pipeline'] as const
+export const ANALYSIS_TABS = ['pipeline', 'khunter', 'workbench', 'kline'] as const
 export type AnalysisTab = (typeof ANALYSIS_TABS)[number]
+
+/** Kronos ChangePct 已是百分数，不再 ×100。 */
+export function formatChangePct(v: number | null | undefined): string {
+  if (v == null || Number.isNaN(v)) return '-'
+  const sign = v > 0 ? '+' : ''
+  return `${sign}${v.toFixed(1)}%`
+}
+
+/** Confidence 是 0~100 刻度。 */
+export function formatConfidence(v: number | null | undefined): string {
+  if (v == null || Number.isNaN(v)) return '-'
+  return `${Math.round(v)}/100`
+}
+
+/** Weight 是小数，展示时转百分数。 */
+export function formatWeight(v: number | null | undefined): string {
+  if (v == null || Number.isNaN(v)) return '-'
+  return `${(v * 100).toFixed(1)}%`
+}
 
 /** 混分：w<=0 或缺失时保持原分；保留 2 位小数（与 Go round2 一致）。 */
 export function blendedScore(score: number, factorScore: number, weight: number): number {
@@ -10,6 +29,7 @@ export function blendedScore(score: number, factorScore: number, weight: number)
 }
 
 export function tabFromQuery(v: unknown): AnalysisTab {
+  if (v === 'recommend') return 'pipeline'
   return ANALYSIS_TABS.includes(v as AnalysisTab) ? (v as AnalysisTab) : 'pipeline'
 }
 
@@ -27,6 +47,9 @@ export interface RecommendRow {
   hasFactor: boolean
   degraded?: boolean
   degradedReason?: string
+  hasForecast: boolean
+  forecastDirection?: string
+  forecastChangePct?: number
 }
 
 export type SubtitleInput = Pick<RecommendRow, 'hasFactor' | 'degraded' | 'degradedReason' | 'rejectReason'>
@@ -60,4 +83,97 @@ export interface AnalysisCenterStatus {
 export function kronosTagType(status: AnalysisCenterStatus | null): 'success' | 'warning' | 'default' {
   if (!status) return 'default'
   return status.kronosStatus === 'online' ? 'success' : 'warning'
+}
+
+// ===== 智能流水线类型 =====
+
+/** 流水线步骤定义 */
+export interface PipelineStep {
+  key: string
+  label: string
+  description: string
+}
+
+/** 流水线运行状态 */
+export interface PipelineStatus {
+  running: boolean
+  step: string
+  message: string
+  error?: string
+  warning?: string
+  kronosBusy?: boolean
+}
+
+/** Naive UI n-steps 的 current 从 1 起。完成态用步骤数，让最后一步也处于 finish。 */
+export function stepIndex(step: string, keys: string[], running: boolean): number {
+  if (!running && step === 'done') return keys.length
+  const idx = keys.indexOf(step)
+  if (idx < 0) return 0
+  return idx + 1
+}
+
+/** K线数据点 */
+export interface PipelineKlineBar {
+  date: string
+  open: number
+  high: number
+  low: number
+  close: number
+  volume: number
+}
+
+/** AI预测摘要 */
+export interface PipelineForecast {
+  direction: string
+  changePct: number
+  predEnd: number
+  predHigh: number
+  predLow: number
+  confidence: number
+  predLen: number
+}
+
+/** 技术面详情 */
+export interface PipelineTechDetail {
+  trend: string
+  volume: string
+  position: string
+  momentum: string
+  sections?: Array<{ title: string; text: string }>
+}
+
+/** 因子面详情 */
+export interface PipelineFactorDetail {
+  factorScore: number
+  weight: number
+  contribution: number
+  rank?: number
+  total?: number
+  degradedReason?: string
+}
+
+/** AI面详情 */
+export interface PipelineAIDetail {
+  forecast?: PipelineForecast
+  factorScore: number
+  degraded?: boolean
+  degradedReason?: string
+}
+
+/** 行内展开详情（懒加载） */
+export interface PipelineDetail {
+  code: string
+  name?: string
+  tech?: PipelineTechDetail
+  factor?: PipelineFactorDetail
+  ai?: PipelineAIDetail
+  klineBars?: PipelineKlineBar[]
+}
+
+/** 流水线完整结果 */
+export interface PipelineResult {
+  tradeDate: string
+  steps: PipelineStep[]
+  rows: RecommendRow[]
+  status: PipelineStatus
 }

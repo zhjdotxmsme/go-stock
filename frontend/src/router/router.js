@@ -38,7 +38,7 @@ const routes = [
     // 分析工具 — 旧入口（K线分析/每日选股/狩猎场）已收敛进统一分析中心，仅保留重定向到对应 Tab
     { path: '/kline-analysis', name: 'klineAnalysis', redirect: { name: 'analysisCenter', query: { tab: 'kline' } } },
     { path: '/backtest', component: backtestPanel, name: 'backtest' },
-    { path: '/daily-pick', name: 'dailyPick', redirect: { name: 'analysisCenter', query: { tab: 'recommend' } } },
+    { path: '/daily-pick', name: 'dailyPick', redirect: { name: 'analysisCenter', query: { tab: 'pipeline' } } },
     { path: '/khunter', name: 'khunter', redirect: { name: 'analysisCenter', query: { tab: 'khunter' } } },
 
     // 数据 & 资讯

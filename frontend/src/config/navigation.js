@@ -318,7 +318,7 @@ export function createMenuOptions(deps) {
           icon: icons.ReportAnalytics,
           to: { name: 'researchReports' },
         }),
-        // 「股票推荐」菜单项已收敛：页面仍可达，入口在分析中心推荐视图页头链接
+        // 「股票推荐」菜单项已收敛：页面仍可达，入口在分析中心智能流水线页头
         routeItem({
           title: '异动监控',
           groupKey: MENU_GROUP_KEYS.RESEARCH,

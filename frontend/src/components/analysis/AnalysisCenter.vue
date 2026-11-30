@@ -3,9 +3,6 @@
     <n-tab-pane name="pipeline" tab="智能流水线">
       <SmartPipeline />
     </n-tab-pane>
-    <n-tab-pane name="recommend" tab="推荐">
-      <RecommendView @open-research-recommends="openResearchRecommends" />
-    </n-tab-pane>
     <n-tab-pane name="khunter" tab="狩猎场">
       <KhunterPanel />
     </n-tab-pane>
@@ -13,7 +10,7 @@
       <ScreeningWorkbench embedded @update:tab="syncQuery" />
     </n-tab-pane>
     <n-tab-pane name="kline" tab="K线分析">
-      <KlineAnalysis embedded @back="syncQuery('recommend')" />
+      <KlineAnalysis embedded @back="syncQuery('pipeline')" />
     </n-tab-pane>
   </n-tabs>
 </template>
@@ -22,7 +19,6 @@
 import { ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import SmartPipeline from './SmartPipeline.vue'
-import RecommendView from './RecommendView.vue'
 import KhunterPanel from '../KhunterPanel.vue'
 import ScreeningWorkbench from '../ScreeningWorkbench.vue'
 import KlineAnalysis from '../kline-analysis.vue'
@@ -39,14 +35,10 @@ watch(() => route.query.tab, (v) => {
 
 function syncQuery(name: string) {
   // 工作台内部 tab（pattern/strategy）不是分析中心 Tab，忽略之，否则切换内部 Tab
-  // 会被 tabFromQuery 回落成 recommend 而把用户踢出工作台
+  // 会被 tabFromQuery 回落成 pipeline 而把用户踢出工作台
   if (!ANALYSIS_TABS.includes(name as AnalysisTab)) return
   const t = tabFromQuery(name)
   if (route.query.tab === t) return
   router.replace({ query: { ...route.query, tab: t } })
-}
-
-function openResearchRecommends() {
-  router.push({ name: 'researchRecommends' })
 }
 </script>

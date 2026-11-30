@@ -16,17 +16,15 @@ import (
 	"math"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
-	"time"
 
 	"gorm.io/gorm"
 
 	"go-stock/backend/data"
-	"go-stock/backend/data/datasource"
 	"go-stock/backend/data/khunter"
 	"go-stock/backend/db"
 	"go-stock/backend/models"
-	"go-stock/backend/util/timeutil"
 )
 
 type RecommendRow struct {
@@ -40,9 +38,12 @@ type RecommendRow struct {
 	FactorScore    float64 `json:"factorScore,omitempty"`
 	FactorWeight   float64 `json:"factorWeight,omitempty"`
 	BlendedScore   float64 `json:"blendedScore"`
-	HasFactor      bool    `json:"hasFactor"`
-	Degraded       bool    `json:"degraded"`
-	DegradedReason string  `json:"degradedReason,omitempty"`
+	HasFactor           bool    `json:"hasFactor"`
+	Degraded            bool    `json:"degraded"`
+	DegradedReason      string  `json:"degradedReason,omitempty"`
+	HasForecast         bool    `json:"hasForecast"`
+	ForecastDirection   string  `json:"forecastDirection,omitempty"`
+	ForecastChangePct   float64 `json:"forecastChangePct"`
 }
 
 type AnalysisCenterStatus struct {
@@ -61,10 +62,12 @@ type PipelineStep struct {
 
 // PipelineStatus 流水线运行状态
 type PipelineStatus struct {
-	Running bool   `json:"running"`
-	Step    string `json:"step"`
-	Message string `json:"message"`
-	Error   string `json:"error"`
+	Running    bool   `json:"running"`
+	Step       string `json:"step"`
+	Message    string `json:"message"`
+	Error      string `json:"error"`
+	Warning    string `json:"warning,omitempty"`
+	KronosBusy bool   `json:"kronosBusy"`
 }
 
 // PipelineKlineBar K线数据点
@@ -166,7 +169,7 @@ func (s *AnalysisCenterService) GetRecommendations(tradeDate string, topN int) (
 		q = q.Where("signal_date = ?", latest)
 	}
 	var obs []models.KhunterObservation
-	if err := q.Order("score DESC, code").Limit(topN * 3).Find(&obs).Error; err != nil {
+	if err := q.Order("score DESC, code").Find(&obs).Error; err != nil {
 		return nil, err
 	}
 	if len(obs) == 0 {
@@ -199,11 +202,21 @@ func (s *AnalysisCenterService) GetRecommendations(tradeDate string, topN int) (
 			if p.DegradedReason != "" {
 				row.Degraded = true
 				row.DegradedReason = p.DegradedReason
-			} else if p.Weight > 0 {
-				row.HasFactor = true
-				row.FactorScore = p.FactorScore
-				row.FactorWeight = p.Weight
-				row.BlendedScore = round2(o.Score*(1-p.Weight) + p.FactorScore*p.Weight)
+			} else {
+				if p.Weight > 0 {
+					row.HasFactor = true
+					row.FactorScore = p.FactorScore
+					row.FactorWeight = p.Weight
+					row.BlendedScore = round2(o.Score*(1-p.Weight) + p.FactorScore*p.Weight)
+				}
+				if p.ForecastJSON != "" {
+					var forecast data.KronosPrediction
+					if json.Unmarshal([]byte(p.ForecastJSON), &forecast) == nil && forecast.Summary != nil {
+						row.HasForecast = true
+						row.ForecastDirection = forecast.Summary.Direction
+						row.ForecastChangePct = forecast.Summary.ChangePct
+					}
+				}
 			}
 		}
 		rows = append(rows, row)
@@ -291,13 +304,28 @@ func latestObservationDate() (string, error) {
 // round2 与前端 blendedScore 展示同口径（两位小数）。
 func round2(v float64) float64 { return math.Round(v*100) / 100 }
 
+// factorContribution 混分相对原始分的增减；降级或 w<=0 时不参与。
+func factorContribution(score, factorScore, weight float64, degraded bool) float64 {
+	if degraded || weight <= 0 {
+		return 0
+	}
+	return round2((factorScore - score) * weight)
+}
+
+func contributionForDetail(obsFound bool, score, factorScore, weight float64, degraded bool) float64 {
+	if !obsFound {
+		return 0
+	}
+	return factorContribution(score, factorScore, weight, degraded)
+}
+
 // ===== 智能流水线 =====
 
 var pipelineSteps = []PipelineStep{
-	{Key: "data", Label: "数据获取", Description: "获取行情数据"},
-	{Key: "scan", Label: "候选筛选", Description: "策略扫描与候选筛选"},
-	{Key: "kronos", Label: "Kronos评分", Description: "Kronos 因子评分"},
-	{Key: "predict", Label: "AI预测", Description: "AI 预测与排序"},
+	{Key: "data", Label: "数据获取", Description: "全市场清单与本地日K"},
+	{Key: "scan", Label: "候选筛选", Description: "策略扫描与五维评分"},
+	{Key: "observe", Label: "观察落库", Description: "达阈值的候选写入观察"},
+	{Key: "confirm", Label: "确认退出", Description: "数据就绪后确认，并处理持仓退出"},
 }
 
 // GetPipelineSteps 返回流水线步骤定义
@@ -306,6 +334,32 @@ func (s *AnalysisCenterService) GetPipelineSteps() []PipelineStep {
 }
 
 var pipelineBusy atomic.Bool
+
+var pipelineLaunch struct {
+	mu        sync.Mutex
+	tradeDate string
+	err       string
+}
+
+func notePipelineStart(tradeDate string) {
+	pipelineLaunch.mu.Lock()
+	pipelineLaunch.tradeDate = tradeDate
+	pipelineLaunch.err = ""
+	pipelineLaunch.mu.Unlock()
+}
+
+func notePipelineFinish(tradeDate, errText string) {
+	pipelineLaunch.mu.Lock()
+	pipelineLaunch.tradeDate = tradeDate
+	pipelineLaunch.err = errText
+	pipelineLaunch.mu.Unlock()
+}
+
+func currentLaunch() (string, string) {
+	pipelineLaunch.mu.Lock()
+	defer pipelineLaunch.mu.Unlock()
+	return pipelineLaunch.tradeDate, pipelineLaunch.err
+}
 
 // RunPipeline 触发流水线（异步）：立即返回，进度经 GetPipelineStatus 轮询。
 // 后台执行 khunter 流水线（含第 8 步 Kronos 批量预测异步旁路），运行结果
@@ -317,12 +371,34 @@ func (s *AnalysisCenterService) RunPipeline(tradeDate string) error {
 	if !pipelineBusy.CompareAndSwap(false, true) {
 		return errors.New("流水线正在运行，请等待当前运行结束")
 	}
+	notePipelineStart(tradeDate)
 	go func() {
 		defer pipelineBusy.Store(false)
-		// 失败已由 khunter 落 failed 运行汇总并打日志，错误经 GetPipelineStatus 透出
-		_, _ = khunter.RunPipeline(context.Background(), tradeDate)
+		res, err := khunter.RunPipeline(context.Background(), tradeDate)
+		finishedDate := tradeDate
+		if res != nil && res.TradeDate != "" {
+			finishedDate = res.TradeDate
+		}
+		if err != nil {
+			notePipelineFinish(finishedDate, err.Error())
+			return
+		}
+		notePipelineFinish(finishedDate, "")
 	}()
 	return nil
+}
+
+func summaryForLaunch(tradeDate string) (*models.KhunterRunSummary, error) {
+	q := db.Dao.Model(&models.KhunterRunSummary{}).Order("trade_date DESC")
+	if strings.TrimSpace(tradeDate) != "" {
+		q = q.Where("trade_date = ?", tradeDate)
+	}
+	var sum models.KhunterRunSummary
+	err := q.First(&sum).Error
+	if err != nil {
+		return nil, err
+	}
+	return &sum, nil
 }
 
 // GetPipelineStatus 查询流水线状态：运行中返回 khunter 实时阶段（含 Kronos
@@ -331,44 +407,95 @@ func (s *AnalysisCenterService) GetPipelineStatus() (PipelineStatus, error) {
 	if db.Dao == nil {
 		return PipelineStatus{}, errNoDB
 	}
-	if khunter.IsRunning() {
-		return PipelineStatus{
-			Running: true,
-			Step:    mapPipelineStep(khunter.CurrentStep()),
-			Message: "流水线运行中",
-		}, nil
-	}
-	var sum models.KhunterRunSummary
-	err := db.Dao.Order("trade_date DESC").First(&sum).Error
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return PipelineStatus{Running: false, Step: "", Message: "尚无运行记录"}, nil
-		}
-		return PipelineStatus{}, err
-	}
-	status := PipelineStatus{
-		Running: false,
-		Step:    "done",
-		Message: fmt.Sprintf("最近运行: %s", sum.TradeDate),
-	}
-	if sum.Status == "failed" {
-		status.Error = sum.Message
-	}
-	return status, nil
+	launchDate, launchErr := currentLaunch()
+	sum, sumErr := summaryForLaunch(launchDate)
+	return assemblePipelineStatus(statusInput{
+		LaunchErr:       launchErr,
+		LaunchTradeDate: launchDate,
+		KhunterRunning:  khunter.IsRunning() || pipelineBusy.Load(),
+		KhunterStep:     khunter.CurrentStep(),
+		KronosBusy:      khunter.KronosFactorRunning(),
+		Summary:         sum,
+		SummaryErr:      sumErr,
+	})
 }
 
-// mapPipelineStep khunter 内部阶段 → 展示步骤 key（数据获取/候选筛选/Kronos/AI预测）
 func mapPipelineStep(khStep string) string {
 	switch khStep {
 	case "data":
 		return "data"
-	case "scan", "score", "observe":
+	case "scan", "score":
 		return "scan"
-	case "kronos":
-		return "kronos"
+	case "observe", "kronos":
+		return "observe"
+	case "confirm":
+		return "confirm"
 	default:
 		return ""
 	}
+}
+
+type statusInput struct {
+	LaunchErr       string
+	LaunchTradeDate string
+	KhunterRunning  bool
+	KhunterStep     string
+	KronosBusy      bool
+	Summary         *models.KhunterRunSummary
+	SummaryErr      error
+}
+
+func assemblePipelineStatus(in statusInput) (PipelineStatus, error) {
+	if in.LaunchErr != "" {
+		return PipelineStatus{
+			Running: false,
+			Step:    "data",
+			Error:   in.LaunchErr,
+			Message: "流水线未启动",
+		}, nil
+	}
+	if in.KhunterRunning {
+		step := mapPipelineStep(in.KhunterStep)
+		if step == "" {
+			step = "data"
+		}
+		return PipelineStatus{
+			Running:    true,
+			Step:       step,
+			Message:    "流水线运行中",
+			KronosBusy: in.KronosBusy,
+		}, nil
+	}
+	if in.SummaryErr != nil {
+		if errors.Is(in.SummaryErr, gorm.ErrRecordNotFound) {
+			msg := "尚无运行记录"
+			if in.LaunchTradeDate != "" {
+				msg = in.LaunchTradeDate + " 尚无运行记录"
+			}
+			return PipelineStatus{Running: false, Message: msg}, nil
+		}
+		return PipelineStatus{}, in.SummaryErr
+	}
+	if in.Summary == nil {
+		return PipelineStatus{Running: false, Message: "尚无运行记录"}, nil
+	}
+	st := PipelineStatus{
+		Running: false,
+		Step:    "done",
+		Message: in.Summary.Message,
+	}
+	if st.Message == "" {
+		st.Message = "最近运行: " + in.Summary.TradeDate
+	}
+	if in.Summary.Status == "failed" {
+		st.Error = in.Summary.Message
+		// 汇总只知道整次失败，不知道停在哪一步。留空步骤，避免把前面的步骤画成已完成。
+		st.Step = ""
+	}
+	if strings.Contains(in.Summary.Message, "确认跳过") {
+		st.Warning = in.Summary.Message
+	}
+	return st, nil
 }
 
 // GetPipelineResult 获取流水线结果（推荐列表 + 状态）
@@ -402,25 +529,28 @@ func (s *AnalysisCenterService) GetPipelineDetail(code, signalDate string) (Pipe
 		return PipelineDetail{}, errNoDB
 	}
 	detail := PipelineDetail{Code: code}
-	
-	// 1. 技术画像
-	techProfile, err := s.getTechProfile(code)
-	if err == nil && techProfile != nil {
-		detail.Tech = techProfile
+
+	var obs models.KhunterObservation
+	obsErr := db.Dao.Where("code = ? AND signal_date = ?", code, signalDate).First(&obs).Error
+	if obsErr == nil {
+		detail.Name = obs.Name
 	}
-	
-	// 2. Kronos 因子
+
+	if profile, err := khunter.GetTechProfile(context.Background(), code, signalDate); err == nil {
+		detail.Tech = techDetailFromProfile(profile)
+	}
+
 	var pred models.KhunterKronosPrediction
-	err = db.Dao.Where("code = ? AND signal_date = ?", code, signalDate).First(&pred).Error
+	err := db.Dao.Where("code = ? AND signal_date = ?", code, signalDate).First(&pred).Error
 	if err == nil {
-		contribution := round2(pred.FactorScore * pred.Weight)
+		degraded := pred.DegradedReason != ""
+		contribution := contributionForDetail(obsErr == nil, obs.Score, pred.FactorScore, pred.Weight, degraded)
 		detail.Factor = &PipelineFactorDetail{
 			FactorScore:    pred.FactorScore,
 			Weight:         pred.Weight,
 			Contribution:   contribution,
 			DegradedReason: pred.DegradedReason,
 		}
-		// 解析预测 JSON
 		if pred.ForecastJSON != "" {
 			var forecast data.KronosPrediction
 			if json.Unmarshal([]byte(pred.ForecastJSON), &forecast) == nil && forecast.Summary != nil {
@@ -434,59 +564,32 @@ func (s *AnalysisCenterService) GetPipelineDetail(code, signalDate string) (Pipe
 						Confidence: forecast.Summary.Confidence,
 						PredLen:    forecast.Summary.PredLen,
 					},
-					FactorScore: pred.FactorScore,
+					FactorScore:    pred.FactorScore,
+					Degraded:       degraded,
+					DegradedReason: pred.DegradedReason,
 				}
 			}
 		}
 		if detail.AI == nil {
 			detail.AI = &PipelineAIDetail{
 				FactorScore:    pred.FactorScore,
-				Degraded:       pred.DegradedReason != "",
+				Degraded:       degraded,
 				DegradedReason: pred.DegradedReason,
 			}
 		}
 	}
-	
-	// 3. K线数据（近30天）
-	bars, err := s.getRecentKlineBars(code, 30)
-	if err == nil {
-		detail.KlineBars = bars
-	}
-	
-	// 4. 名称
-	var obs models.KhunterObservation
-	if err := db.Dao.Where("code = ? AND signal_date = ?", code, signalDate).First(&obs).Error; err == nil {
-		detail.Name = obs.Name
-	}
-	
+
 	return detail, nil
 }
 
-// getTechProfile 获取技术画像（复用 khunter.BuildTechProfile）
-func (s *AnalysisCenterService) getTechProfile(code string) (*PipelineTechDetail, error) {
-	// 查询近 60 根日K
-	store := datasource.NewKLineStore()
-	ctx := context.Background()
-	endDate := timeutil.TodayStr()
-	startDate := timeutil.DateStr(time.Now().AddDate(0, -3, 0))
-	
-	bars, err := store.QueryKLinesPreferAdjusted(ctx, code, "day", startDate, endDate)
-	if err != nil || len(bars) == 0 {
-		return nil, err
-	}
-	
-	profile := khunter.BuildTechProfile(bars)
+func techDetailFromProfile(profile map[string]any) *PipelineTechDetail {
 	if profile == nil {
-		return nil, nil
+		return nil
 	}
-	
-	// 从 map[string]any 中提取字段
 	trend, _ := profile["trend"].(string)
 	volume, _ := profile["volume"].(string)
 	position, _ := profile["position"].(string)
 	momentum, _ := profile["momentum"].(string)
-	
-	// 转换 sections
 	sections := make([]struct {
 		Title string `json:"title"`
 		Text  string `json:"text"`
@@ -496,51 +599,12 @@ func (s *AnalysisCenterService) getTechProfile(code string) (*PipelineTechDetail
 			sections = append(sections, struct {
 				Title string `json:"title"`
 				Text  string `json:"text"`
-			}{
-				Title: sec.Title,
-				Text:  sec.Text,
-			})
+			}{Title: sec.Title, Text: sec.Text})
 		}
 	}
-	
 	return &PipelineTechDetail{
-		Trend:    trend,
-		Volume:   volume,
-		Position: position,
-		Momentum: momentum,
-		Sections: sections,
-	}, nil
-}
-
-// getRecentKlineBars 获取最近 N 根日K
-func (s *AnalysisCenterService) getRecentKlineBars(code string, limit int) ([]PipelineKlineBar, error) {
-	store := datasource.NewKLineStore()
-	ctx := context.Background()
-	endDate := timeutil.TodayStr()
-	startDate := timeutil.DateStr(time.Now().AddDate(0, -6, 0))
-	
-	bars, err := store.QueryKLinesPreferAdjusted(ctx, code, "day", startDate, endDate)
-	if err != nil {
-		return nil, err
+		Trend: trend, Volume: volume, Position: position, Momentum: momentum, Sections: sections,
 	}
-	
-	// 取最后 limit 根
-	if len(bars) > limit {
-		bars = bars[len(bars)-limit:]
-	}
-	
-	result := make([]PipelineKlineBar, 0, len(bars))
-	for _, b := range bars {
-		result = append(result, PipelineKlineBar{
-			Date:   b.TradeDate,
-			Open:   b.Open,
-			High:   b.High,
-			Low:    b.Low,
-			Close:  b.Close,
-			Volume: b.Volume,
-		})
-	}
-	return result, nil
 }
 
 // latestObservationDateOrEmpty 最新观察日期（空串兜底）
