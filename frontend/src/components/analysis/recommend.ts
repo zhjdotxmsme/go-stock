@@ -85,6 +85,23 @@ export function kronosTagType(status: AnalysisCenterStatus | null): 'success' | 
   return status.kronosStatus === 'online' ? 'success' : 'warning'
 }
 
+export type StatusTagType = 'success' | 'warning' | 'default' | 'error'
+export interface StatusTag { type: StatusTagType; label: string }
+
+/** 观察状态：后端实际输出中文状态；兼容旧英文 pending/confirmed/expired。 */
+export function observationStatusView(status: string | null | undefined): StatusTag {
+  const map: Record<string, StatusTag> = {
+    '观察中': { type: 'warning', label: '观察中' },
+    pending: { type: 'warning', label: '观察中' },
+    '已确认': { type: 'success', label: '已确认' },
+    confirmed: { type: 'success', label: '已确认' },
+    '已过期': { type: 'default', label: '已过期' },
+    expired: { type: 'default', label: '已过期' },
+  }
+  const key = status ?? ''
+  return map[key] ?? { type: 'default', label: key || '-' }
+}
+
 // ===== 智能流水线类型 =====
 
 /** 流水线步骤定义 */

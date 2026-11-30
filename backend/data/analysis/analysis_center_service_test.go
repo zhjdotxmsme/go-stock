@@ -28,7 +28,7 @@ func setupAnalysisTestDB(t *testing.T) {
 		}
 		db.Dao = old
 	})
-	_ = db.Dao.AutoMigrate(&models.KhunterObservation{}, &models.KhunterKronosPrediction{}, &models.KhunterRunSummary{})
+	_ = db.Dao.AutoMigrate(&models.KhunterObservation{}, &models.KhunterKronosPrediction{}, &models.KhunterRunSummary{}, &models.KLineBar{})
 }
 
 func TestGetRecommendationsBlendsFactor(t *testing.T) {
@@ -156,6 +156,26 @@ func TestGetForecastReturnsPersistedJSON(t *testing.T) {
 	}
 	if got == "" {
 		t.Fatal("应返回落库的预测明细")
+	}
+}
+
+func TestGetPipelineDetailPopulatesKlineBars(t *testing.T) {
+	setupAnalysisTestDB(t)
+	_ = db.Dao.Create(&models.KLineBar{
+		StockCode: "sh600519", Period: "day", TradeDate: "2026-11-20", Adjusted: false,
+		Open: 1, High: 2, Low: 0.5, Close: 1.5, Volume: 100, VolumeUnit: "share", Amount: 100, AmountUnit: "CNY",
+	}).Error
+
+	detail, err := NewAnalysisCenterService().GetPipelineDetail("sh600519", "2026-11-20")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(detail.KlineBars) != 1 {
+		t.Fatalf("klineBars 必须返回信号日及之前的本地日K: %+v", detail.KlineBars)
+	}
+	bar := detail.KlineBars[0]
+	if bar.Date != "2026-11-20" || bar.Open != 1 || bar.High != 2 || bar.Low != 0.5 || bar.Close != 1.5 || bar.Volume != 100 {
+		t.Fatalf("K线转换错误: %+v", bar)
 	}
 }
 

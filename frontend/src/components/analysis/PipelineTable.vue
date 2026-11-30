@@ -15,7 +15,7 @@ import { h, ref, watch } from 'vue'
 import { NButton, NTag, NText, NTooltip } from 'naive-ui'
 import type { DataTableColumns } from 'naive-ui'
 import PipelineDetail from './PipelineDetail.vue'
-import { formatChangePct, rowSubtitle, type RecommendRow } from './recommend'
+import { formatChangePct, observationStatusView, rowSubtitle, type RecommendRow } from './recommend'
 
 const props = defineProps<{
   rows: RecommendRow[]
@@ -94,17 +94,7 @@ const columns: DataTableColumns<RecommendRow> = [
     key: 'status',
     width: 80,
     render(row) {
-      const map: Record<string, { type: 'success' | 'warning' | 'default' | 'error'; label: string }> = {
-        pending: { type: 'warning', label: '观察中' },
-        confirmed: { type: 'success', label: '已确认' },
-        expired: { type: 'default', label: '已过期' },
-        rejected: { type: 'error', label: '已拒绝' },
-        观察中: { type: 'warning', label: '观察中' },
-        已确认: { type: 'success', label: '已确认' },
-        已过期: { type: 'default', label: '已过期' },
-        已拒绝: { type: 'error', label: '已拒绝' },
-      }
-      const cfg = map[row.status] || { type: 'default' as const, label: row.status }
+      const cfg = observationStatusView(row.status)
       return h(NTag, { size: 'small', type: cfg.type }, { default: () => cfg.label })
     },
   },

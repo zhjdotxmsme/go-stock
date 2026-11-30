@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import {
   blendedScore, tabFromQuery, rowSubtitle, errText, stepIndex,
   formatChangePct, formatConfidence, formatWeight,
+  observationStatusView,
   type SubtitleInput,
 } from '../src/components/analysis/recommend.ts'
 
@@ -34,6 +35,13 @@ test('降级行必须显示原因而不是当成有因子', () => {
     /KRONOS_OFFLINE/,
   )
   assert.equal(rowSubtitle({ hasFactor: false, degraded: false } satisfies SubtitleInput), '')
+})
+
+test('观察状态使用后端实际中文状态，不把观察中画成未知', () => {
+  assert.deepEqual(observationStatusView('观察中'), { type: 'warning', label: '观察中' })
+  assert.deepEqual(observationStatusView('已确认'), { type: 'success', label: '已确认' })
+  assert.deepEqual(observationStatusView('已过期'), { type: 'default', label: '已过期' })
+  assert.deepEqual(observationStatusView('nope'), { type: 'default', label: 'nope' })
 })
 
 test('异常归一化为可读文案（不依赖 any）', () => {

@@ -22,9 +22,11 @@ import (
 	"gorm.io/gorm"
 
 	"go-stock/backend/data"
+	"go-stock/backend/data/datasource"
 	"go-stock/backend/data/khunter"
 	"go-stock/backend/db"
 	"go-stock/backend/models"
+	"go-stock/backend/util/timeutil"
 )
 
 type RecommendRow struct {
@@ -539,6 +541,7 @@ func (s *AnalysisCenterService) GetPipelineDetail(code, signalDate string) (Pipe
 	if profile, err := khunter.GetTechProfile(context.Background(), code, signalDate); err == nil {
 		detail.Tech = techDetailFromProfile(profile)
 	}
+	detail.KlineBars = pipelineKlineBars(context.Background(), code, signalDate)
 
 	var pred models.KhunterKronosPrediction
 	err := db.Dao.Where("code = ? AND signal_date = ?", code, signalDate).First(&pred).Error
@@ -580,6 +583,32 @@ func (s *AnalysisCenterService) GetPipelineDetail(code, signalDate string) (Pipe
 	}
 
 	return detail, nil
+}
+
+// pipelineKlineBars 返回信号日及之前的本地日K；不允许未来数据，不阻塞详情。
+func pipelineKlineBars(ctx context.Context, code, signalDate string) []PipelineKlineBar {
+	out := make([]PipelineKlineBar, 0)
+	endT, err := timeutil.ParseDate(signalDate)
+	if err != nil {
+		return out
+	}
+	end := timeutil.DateStr(endT)
+	start := timeutil.DateStr(endT.AddDate(0, 0, -400))
+	bars, err := datasource.NewKLineStore().QueryKLinesPreferAdjusted(ctx, code, "day", start, end)
+	if err != nil {
+		return out
+	}
+	for _, b := range bars {
+		out = append(out, PipelineKlineBar{
+			Date:   b.TradeDate,
+			Open:   b.Open,
+			High:   b.High,
+			Low:    b.Low,
+			Close:  b.Close,
+			Volume: b.Volume,
+		})
+	}
+	return out
 }
 
 func techDetailFromProfile(profile map[string]any) *PipelineTechDetail {
