@@ -432,6 +432,14 @@ func (s *Service) CatchUpSync(through string) (int64, error) {
 func (s *Service) ResumePendingSyncTasks() {
 	history.PrepareSyncQueueOnStartup(startSyncWorkers)
 
+	// 基准指数（沪深300）不在 AllStockInfo，全市场扫描覆盖不到；
+	// 启动时补建任务，保证风险档数据在 15:10 盘后补尾前也能就位。
+	ctx := context.Background()
+	today := timeutil.TodayStr()
+	if err := history.CreateSyncTask(ctx, "sh000300", "day", today, today, false); err != nil {
+		logger.SugaredLogger.Errorf("startup: create benchmark index sync task failed: %v", err)
+	}
+
 	var cnt int64
 	if err := db.Dao.Model(&models.KLineSyncLog{}).
 		Where("status = ?", history.SyncStatusPending).Count(&cnt).Error; err != nil {
