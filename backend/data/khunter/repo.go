@@ -306,7 +306,11 @@ func (r *Repo) SaveEvents(rows []models.KhunterEvent) error {
 	if len(rows) == 0 {
 		return nil
 	}
-	return db.Dao.Create(&rows).Error
+	// 去重：同一股票同一事件类型同一日期只保留一条，避免重复插入导致评分虚高/虚低
+	return db.Dao.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "code"}, {Name: "event_type"}, {Name: "event_date"}},
+		DoNothing: true,
+	}).Create(&rows).Error
 }
 
 // GetActiveEvents 查询 code 在 date 当天仍在有效期内的事件

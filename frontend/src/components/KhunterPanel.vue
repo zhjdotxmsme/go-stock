@@ -338,8 +338,8 @@ const overviewIssue = computed(() => {
   if (r.freshStocks < 100 && r.tradeDate === today) {
     return { type: 'warning' as const, text: `今日日K尚未完整（${r.freshStocks}/${r.stockTotal}）。可等待收盘同步或选择最近完整交易日。` }
   }
-  if (r.insufficientHistory > 0 || r.queryFailed > 0) {
-    return { type: 'warning' as const, text: `${r.tradeDate} 历史不足 ${r.insufficientHistory} 只，查询失败 ${r.queryFailed} 只；请到「数据管理」检查对应任务。` }
+  if (r.queryFailed > 0) {
+    return { type: 'warning' as const, text: `${r.tradeDate} 查询失败 ${r.queryFailed} 只；请到「数据管理」检查对应任务。` }
   }
   if (r.signalCount === 0) return { type: 'info' as const, text: `${r.tradeDate} 无策略信号，因此没有观察候选评分。` }
   return null
