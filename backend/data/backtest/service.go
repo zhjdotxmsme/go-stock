@@ -404,6 +404,11 @@ func (s *Service) CatchUpSync(through string) (int64, error) {
 		return 0, fmt.Errorf("invalid through date %q", through)
 	}
 	ctx := context.Background()
+	// 基准指数（沪深300）不在 AllStockInfo，StartHistoricalSync 的全市场扫描覆盖不到它；
+	// 盘后补尾是指数日K的唯一日常入口，缺位时 khunter 风险档按数据不足回退「注意」。
+	if err := history.CreateSyncTask(ctx, "sh000300", "day", through, through, false); err != nil {
+		logger.SugaredLogger.Errorf("catch-up: create benchmark index sync task failed: %v", err)
+	}
 	res := db.Dao.WithContext(ctx).Model(&models.KLineSyncLog{}).
 		Where("status = ? AND (end_date < ? OR IFNULL(last_sync_date, '') < ?)", history.SyncStatusDone, through, through).
 		Updates(map[string]interface{}{
