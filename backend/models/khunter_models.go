@@ -183,9 +183,9 @@ func (KhunterRiskLevel) TableName() string { return "khunter_risk_level" }
 // KhunterEvent 事件打标结果
 type KhunterEvent struct {
 	ID         uint   `gorm:"primarykey"`
-	Code       string `gorm:"size:20;index:idx_khev_code_date"`
-	EventType  string `gorm:"size:30"` // 业绩预增/股东增持/股东减持/...
-	EventDate  string `gorm:"size:10;index:idx_khev_code_date"`
+	Code       string `gorm:"size:20;index:idx_khev_code_date;uniqueIndex:idx_khev_code_type_date,priority:1"`
+	EventType  string `gorm:"size:30;uniqueIndex:idx_khev_code_type_date,priority:2"` // 业绩预增/股东增持/股东减持/...
+	EventDate  string `gorm:"size:10;index:idx_khev_code_date;uniqueIndex:idx_khev_code_type_date,priority:3"`
 	Score      float64
 	ExpireDate string `gorm:"size:10"`
 	Source     string `gorm:"size:50"`

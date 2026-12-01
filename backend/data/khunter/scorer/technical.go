@@ -2,6 +2,7 @@ package scorer
 
 import (
 	"encoding/json"
+	"math"
 	"os"
 )
 
@@ -28,7 +29,7 @@ func (s TechnicalScorer) Score(hits []Hit) DimScore {
 			"name": h.Name, "weight": w, "reasons": h.Reasons,
 		})
 	}
-	d := DimScore{Score: total, Detail: map[string]any{
+	d := DimScore{Score: math.Max(-100, math.Min(100, total)), Detail: map[string]any{
 		"hits":       len(hits),
 		"strategies": strategies,
 	}}

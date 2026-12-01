@@ -593,41 +593,44 @@ func runLivePipeline(ctx context.Context, repo *Repo, tradeDate string, now time
 	if kcfg := LoadKronosFactorConfig(""); kcfg.Enable && len(observations) > 0 {
 		kcfg = AdjustedKronosWeight(context.Background(), kcfg)
 		setStep("kronos")
-		kronosRunning.Store(true)
-		go func(rows []models.KhunterObservation, byCode map[string]models.KhunterObservation, kc KronosFactorConfig) {
-			defer kronosRunning.Store(false)
-			defer func() {
-				if r := recover(); r != nil {
-					logger.SugaredLogger.Errorf("khunter Kronos factor panic: %v", r)
+		if !kronosRunning.CompareAndSwap(false, true) {
+			logger.SugaredLogger.Warnf("khunter Kronos 旁路已在运行，跳过本次启动")
+		} else {
+			go func(rows []models.KhunterObservation, byCode map[string]models.KhunterObservation, kc KronosFactorConfig) {
+				defer kronosRunning.Store(false)
+				defer func() {
+					if r := recover(); r != nil {
+						logger.SugaredLogger.Errorf("khunter Kronos factor panic: %v", r)
+					}
+				}()
+				frs, ferr := ApplyKronosFactor(context.Background(), rows, kc, data.KronosBatchPredict)
+				if ferr != nil {
+					logger.SugaredLogger.Warnf("khunter Kronos 因子批量预测失败: %v", ferr)
+					return
 				}
-			}()
-			frs, ferr := ApplyKronosFactor(context.Background(), rows, kc, data.KronosBatchPredict)
-			if ferr != nil {
-				logger.SugaredLogger.Warnf("khunter Kronos 因子批量预测失败: %v", ferr)
-				return
-			}
-			recs := make([]models.KhunterKronosPrediction, 0, len(frs))
-			degraded := 0
-			for _, fr := range frs {
-				if fr.DegradedReason != "" {
-					degraded++
+				recs := make([]models.KhunterKronosPrediction, 0, len(frs))
+				degraded := 0
+				for _, fr := range frs {
+					if fr.DegradedReason != "" {
+						degraded++
+					}
+					signalDate := tradeDate
+					if o, ok := byCode[fr.Code]; ok && o.SignalDate != "" {
+						signalDate = o.SignalDate
+					}
+					recs = append(recs, models.KhunterKronosPrediction{
+						Code: fr.Code, SignalDate: signalDate, PredLen: kc.PredLen,
+						ForecastJSON: fr.ForecastJSON, FactorScore: fr.FactorScore,
+						Weight: fr.Weight, DegradedReason: fr.DegradedReason,
+					})
 				}
-				signalDate := tradeDate
-				if o, ok := byCode[fr.Code]; ok && o.SignalDate != "" {
-					signalDate = o.SignalDate
+				if err := repo.SaveKronosPredictions(recs); err != nil {
+					logger.SugaredLogger.Warnf("khunter Kronos 预测明细落库失败: %v", err)
+					return
 				}
-				recs = append(recs, models.KhunterKronosPrediction{
-					Code: fr.Code, SignalDate: signalDate, PredLen: kc.PredLen,
-					ForecastJSON: fr.ForecastJSON, FactorScore: fr.FactorScore,
-					Weight: fr.Weight, DegradedReason: fr.DegradedReason,
-				})
-			}
-			if err := repo.SaveKronosPredictions(recs); err != nil {
-				logger.SugaredLogger.Warnf("khunter Kronos 预测明细落库失败: %v", err)
-				return
-			}
-			logger.SugaredLogger.Infof("khunter Kronos 因子完成 %s: %d 只，降级 %d 只", tradeDate, len(frs), degraded)
-		}(append([]models.KhunterObservation(nil), observations...), buildObsByCode(observations), kcfg)
+				logger.SugaredLogger.Infof("khunter Kronos 因子完成 %s: %d 只，降级 %d 只", tradeDate, len(frs), degraded)
+			}(append([]models.KhunterObservation(nil), observations...), buildObsByCode(observations), kcfg)
+		}
 	}
 
 	// 9. T+1~T+3 触发价确认引擎：对当日待确认观察重新评估数据闸门、风险画像、

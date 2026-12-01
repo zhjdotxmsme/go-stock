@@ -1,6 +1,9 @@
 package scorer
 
-import "fmt"
+import (
+	"fmt"
+	"math"
+)
 
 // SectorInput 单个板块输入
 type SectorInput struct {
@@ -38,7 +41,7 @@ func ScoreSector(sectors []SectorInput) DimScore {
 			best, bestName, bestIn = sc, s.Name, s
 		}
 	}
-	return DimScore{Score: best, Reason: sectorReason(sectors, bestName, bestIn), Detail: map[string]any{"best_sector": bestName}}
+	return DimScore{Score: math.Max(-100, math.Min(100, best)), Reason: sectorReason(sectors, bestName, bestIn), Detail: map[string]any{"best_sector": bestName}}
 }
 
 func sectorReason(sectors []SectorInput, bestName string, best SectorInput) string {

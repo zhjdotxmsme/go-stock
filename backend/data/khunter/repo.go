@@ -23,6 +23,9 @@ func EnsureMigrate() error {
 	if err := migrateHuntingLegacy(); err != nil {
 		return err
 	}
+	if err := migrateEventLegacy(); err != nil {
+		return err
+	}
 	return db.Dao.AutoMigrate(
 		&models.KhunterSignal{}, &models.KhunterScore{}, &models.KhunterHunting{},
 		&models.KhunterObservation{}, &models.KhunterKronosPrediction{},
@@ -30,6 +33,19 @@ func EnsureMigrate() error {
 		&models.KhunterRunSummary{},
 		&models.KhunterResearchRecord{}, &models.KhunterFundamentalSnapshot{}, &models.KhunterSectorSnapshot{},
 	)
+}
+
+// migrateEventLegacy 迁移旧版 khunter_events 数据（幂等）：
+// 事务内删除 (code, event_type, event_date) 重复行，保留最新 ID，
+// 避免 AutoMigrate 建唯一索引时因存量重复失败。
+func migrateEventLegacy() error {
+	if !db.Dao.Migrator().HasTable(&models.KhunterEvent{}) {
+		return nil // 全新库：AutoMigrate 直接建表（含唯一索引）
+	}
+	return db.Dao.Transaction(func(tx *gorm.DB) error {
+		return tx.Exec(`DELETE FROM khunter_events WHERE id NOT IN
+			(SELECT MAX(id) FROM khunter_events GROUP BY code, event_type, event_date)`).Error
+	})
 }
 
 // migrateHuntingLegacy 迁移旧版 khunter_hunting 数据（幂等）：
@@ -390,12 +406,18 @@ func (r *Repo) HuntingNeedingReview(cutoff string) ([]models.KhunterHunting, err
 	return rows, err
 }
 
-// SaveHuntingReview 保存回填后的狩猎记录。
+// SaveHuntingReview 保存回填后的狩猎记录。只更新复盘字段，避免整行 Save 覆盖并发退出引擎的终态。
 func (r *Repo) SaveHuntingReview(h *models.KhunterHunting) error {
 	if db.Dao == nil {
 		return fmt.Errorf("db not initialized")
 	}
-	return db.Dao.Save(h).Error
+	return db.Dao.Model(&models.KhunterHunting{}).Where("id = ?", h.ID).
+		Updates(map[string]any{
+			"return_t1":  h.ReturnT1,
+			"return3_d":  h.Return3D,
+			"return5_d":  h.Return5D,
+			"reviewed":   h.Reviewed,
+		}).Error
 }
 
 // PredictionsNeedingHit 待对账预测：有预测明细、未回写 Hit、信号日在回看窗口内。
