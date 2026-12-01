@@ -110,14 +110,15 @@ func classifyForecastGrowth(title string) string {
 }
 
 // SyncEvents 拉取候选股公告并分类落库。300ms 间隔限流。
+// 返回值为分类出的事件数（含被去重跳过的），实际落库数可能更少。
 func SyncEvents(ctx context.Context, codes []string) (int, error) {
 	api := data.NewMarketNewsApi()
 	repo := NewRepo()
-	total := 0
+	classified := 0
 	for _, code := range codes {
 		select {
 		case <-ctx.Done():
-			return total, ctx.Err()
+			return classified, ctx.Err()
 		default:
 		}
 		notices := api.StockNotice(code)
@@ -137,10 +138,10 @@ func SyncEvents(ctx context.Context, codes []string) (int, error) {
 			if err := repo.SaveEvents(events); err != nil {
 				logger.SugaredLogger.Warnf("khunter 事件落库失败 %s: %v", code, err)
 			} else {
-				total += len(events)
+				classified += len(events)
 			}
 		}
 		time.Sleep(300 * time.Millisecond)
 	}
-	return total, nil
+	return classified, nil
 }

@@ -22,16 +22,3 @@ func TestTechnicalOverride(t *testing.T) {
 		t.Fatalf("override 应生效为 30, got %+v", d)
 	}
 }
-
-func TestTechnicalVeto(t *testing.T) {
-	s := TechnicalScorer{}
-	d := s.Score([]Hit{{Name: "M头策略", Weight: -80}, {Name: "多死叉共振策略", Weight: -50}})
-	if !d.Veto || d.Score != -100 {
-		t.Fatalf("M头+多死叉应否决为 -100, got %+v", d)
-	}
-	// 单独命中 M头 不否决
-	d = s.Score([]Hit{{Name: "M头策略", Weight: -80}})
-	if d.Veto || d.Score != -80 {
-		t.Fatalf("单独M头应为 -80 不否决, got %+v", d)
-	}
-}

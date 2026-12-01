@@ -58,7 +58,7 @@ func dimExplain(d DimScore) map[string]any {
 // LevelOf 六档评级
 func LevelOf(total float64) string {
 	switch {
-	case total == -100:
+	case total <= -100:
 		return "淘汰"
 	case total >= 80:
 		return "强烈推荐"

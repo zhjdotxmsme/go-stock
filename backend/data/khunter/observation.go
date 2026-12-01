@@ -36,14 +36,26 @@ var (
 	ErrTradeAlreadyExists = errors.New("该股当日已有入池记录")
 )
 
-// SaveObservations 批量保存观察（逐条幂等 upsert）。
+// SaveObservations 批量保存观察（事务内逐条幂等 upsert）。
 func (r *Repo) SaveObservations(rows []models.KhunterObservation) error {
-	for i := range rows {
-		if err := r.UpsertObservation(&rows[i]); err != nil {
-			return err
-		}
+	if len(rows) == 0 {
+		return nil
 	}
-	return nil
+	return db.Dao.Transaction(func(tx *gorm.DB) error {
+		for i := range rows {
+			if err := tx.Clauses(clause.OnConflict{
+				Columns: []clause.Column{{Name: "code"}, {Name: "signal_date"}},
+				DoUpdates: clause.AssignmentColumns([]string{
+					"name", "data_status", "trigger_price", "signal_low", "atr14",
+					"confirm_expire", "score", "signal_risk_json", "risk_history_json",
+					"reject_reason", "updated_at",
+				}),
+			}).Create(&rows[i]).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // UpsertObservation 按 (code, signal_date) 幂等保存观察。
@@ -95,7 +107,7 @@ func (r *Repo) ConfirmHunting(observationID uint, trade *models.KhunterHunting) 
 		}
 		var n int64
 		if err := tx.Model(&models.KhunterHunting{}).
-			Where("code = ? AND enter_date = ?", trade.Code, trade.EnterDate).
+			Where("code = ? AND (enter_date = ? OR signal_date = ?)", trade.Code, trade.EnterDate, obs.SignalDate).
 			Count(&n).Error; err != nil {
 			return err
 		}

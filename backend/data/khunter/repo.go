@@ -139,8 +139,14 @@ func (r *Repo) GetLatestSignalDate() (string, error) {
 
 func (r *Repo) UpsertRunSummary(row *models.KhunterRunSummary) error {
 	return db.Dao.Clauses(clause.OnConflict{
-		Columns:   []clause.Column{{Name: "trade_date"}},
-		UpdateAll: true,
+		Columns: []clause.Column{{Name: "trade_date"}},
+		DoUpdates: clause.AssignmentColumns([]string{
+			"stock_total", "fresh_stocks", "insufficient_history", "missing_trade_date",
+			"query_failed", "signal_count", "candidate_count", "scored_count",
+			"hunted_count", "invalid_data_count", "intraday_count", "confirmed_count",
+			"expired_count", "untradeable_count", "risk_level", "status", "message",
+			"duration_ms", "updated_at",
+		}),
 	}).Create(row).Error
 }
 
@@ -301,8 +307,10 @@ func (r *Repo) GetObservationBySignal(code, signalDate string) (*models.KhunterO
 
 func (r *Repo) SaveRiskLevel(rl *models.KhunterRiskLevel) error {
 	return db.Dao.Clauses(clause.OnConflict{
-		Columns:   []clause.Column{{Name: "date"}},
-		UpdateAll: true,
+		Columns: []clause.Column{{Name: "date"}},
+		DoUpdates: clause.AssignmentColumns([]string{
+			"level", "score", "reason", "updated_at",
+		}),
 	}).Create(rl).Error
 }
 
