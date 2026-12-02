@@ -212,8 +212,8 @@ type TradingRecord struct {
 	// SignalSnapshot 买入时点的信号快照（signal.SignalMatch 列表 JSON），复盘"当时信号 vs 事后走势"用；
 	// 快照是增强信息，缺失（空串）不影响交易记录本身
 	SignalSnapshot string `json:"signalSnapshot" gorm:"column:signal_snapshot;type:text"`
-	CreatedAt          time.Time
-	UpdatedAt          time.Time
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
 }
 
 func (receiver TradingRecord) TableName() string {
@@ -1901,41 +1901,45 @@ func (receiver StockDataApi) GetCommonKLineData(stockCode string, kLineType stri
 	return K
 }
 
-// GetStockHistoryMoneyData 获取股票历史资金流向数据
+// GetStockHistoryMoneyData 获取股票历史资金流向数据。
+// lmt=0 是东财默认窗口，实测大约只返回近 120 个交易日；要更长历史用 FetchStockHistoryMoneyData。
 func (receiver StockDataApi) GetStockHistoryMoneyData(stockCode string) []models.StockMoneyDataHis {
-
-	stockCode = ConvertStockCodeToTushareCode(stockCode)
-
-	var hisData []models.StockMoneyDataHis
-
-	if strutil.ContainsAny(stockCode, []string{"."}) {
-		stockCode = strutil.ReplaceWithMap(stockCode, map[string]string{
-			"SH": "1",
-			"sh": "1",
-			"SZ": "0",
-			"sz": "0",
-			"BJ": "0",
-			"bj": "0",
-		})
-	} else {
-		if strutil.HasPrefixAny(stockCode, []string{"60", "688"}) {
-			stockCode = stockCode + ".1"
-		} else {
-			stockCode = stockCode + ".0"
-		}
+	rows, err := receiver.FetchStockHistoryMoneyData(stockCode, "", 0)
+	if err != nil {
+		logger.SugaredLogger.Errorf("GetStockHistoryMoneyData fflow 请求失败: %v", err)
+		return nil
 	}
-	if strutil.ContainsAny(stockCode, []string{"."}) {
-		stockCode = strings.Split(stockCode, ".")[1] + "." + strings.Split(stockCode, ".")[0]
+	return rows
+}
+
+// FetchStockHistoryMoneyData 拉东财日资金流。
+// end 为截止日期（2006-01-02 或 20060102，空=不传，由源返回最近窗口）；
+// limit 为条数，<=0 时传 lmt=0（源默认，约 120 根）。显式 limit + end 用于向更早日期翻页。
+func (receiver StockDataApi) FetchStockHistoryMoneyData(stockCode, end string, limit int) ([]models.StockMoneyDataHis, error) {
+	secid := eastMoneyFlowSecID(stockCode)
+	if secid == "" {
+		return nil, fmt.Errorf("无效股票代码 %s", stockCode)
 	}
 
+	lmt := "0"
+	if limit > 0 {
+		lmt = strconv.Itoa(limit)
+	}
 	params := url2.Values{}
 	params.Set("cb", "data")
-	params.Set("lmt", "0")
+	params.Set("lmt", lmt)
 	params.Set("klt", "101")
 	params.Set("fields1", "f1,f2,f3,f7")
 	params.Set("fields2", "f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61,f62,f63,f64,f65")
 	params.Set("ut", "b2884a393a59ad64002292a3e90d46a5")
-	params.Set("secid", stockCode)
+	params.Set("secid", secid)
+	if end != "" {
+		t, err := timeutil.ParseDate(end)
+		if err != nil {
+			return nil, fmt.Errorf("资金流结束日无效 %s: %w", end, err)
+		}
+		params.Set("end", t.Format(timeutil.CompactDateLayout))
+	}
 
 	// 东财主域被限流（EOF）：从粘性索引开始依次尝试候选 host
 	//（push2delay 兜底域接口同构）（移植自上游 go-stock 方案）
@@ -1957,53 +1961,86 @@ func (receiver StockDataApi) GetStockHistoryMoneyData(stockCode string) []models
 		return nil
 	})
 	if fetchErr != nil {
-		logger.SugaredLogger.Errorf("GetStockHistoryMoneyData fflow 请求失败: %v", fetchErr)
-		return hisData
+		return nil, fetchErr
 	}
-	//logger.SugaredLogger.Infof("resp:%s", body)
 	vm := otto.New()
-	vm.Run("function data(res){return res};")
+	if _, err := vm.Run("function data(res){return res};"); err != nil {
+		return nil, fmt.Errorf("资金流脚本初始化失败: %w", err)
+	}
 	val, err := vm.Run(body)
 	if err != nil {
-		//logger.SugaredLogger.Errorf("err:%s", err.Error())
+		return nil, fmt.Errorf("资金流响应解析失败: %w", err)
 	}
 	value, err := val.Export()
 	if err != nil {
-		//logger.SugaredLogger.Errorf("err:%s", err.Error())
+		return nil, fmt.Errorf("资金流响应导出失败: %w", err)
 	}
 	marshal, err := json.Marshal(value)
 	if err != nil {
-		return hisData
+		return nil, err
 	}
 	var resData models.StockHistoryMoneyDataResp
-	err = json.Unmarshal(marshal, &resData)
-	if err != nil {
-		return hisData
+	if err := json.Unmarshal(marshal, &resData); err != nil {
+		return nil, err
 	}
-	if len(resData.Data.Klines) > 0 {
-		for _, v := range resData.Data.Klines {
-			vals := strings.Split(v, ",")
-			//logger.SugaredLogger.Infof("kline:%v", vals)
-			hisData = append(hisData, models.StockMoneyDataHis{
-				Date: convertor.ToString(vals[0]),
-				F62:  convertor.ToString(vals[1]),
-				F84:  convertor.ToString(vals[2]),
-				F78:  convertor.ToString(vals[3]),
-				F72:  convertor.ToString(vals[4]),
-				F66:  convertor.ToString(vals[5]),
-				F184: convertor.ToString(vals[6]),
-				F87:  convertor.ToString(vals[7]),
-				F81:  convertor.ToString(vals[8]),
-				F75:  convertor.ToString(vals[9]),
-				F69:  convertor.ToString(vals[10]),
-				F2:   convertor.ToString(vals[11]),
-				F3:   convertor.ToString(vals[12]),
-			})
+	if resData.Rc != 0 {
+		return nil, fmt.Errorf("资金流接口 rc=%d", resData.Rc)
+	}
+	hisData := make([]models.StockMoneyDataHis, 0, len(resData.Data.Klines))
+	for _, v := range resData.Data.Klines {
+		vals := strings.Split(v, ",")
+		if len(vals) < 13 {
+			continue
+		}
+		hisData = append(hisData, models.StockMoneyDataHis{
+			Date: convertor.ToString(vals[0]),
+			F62:  convertor.ToString(vals[1]),
+			F84:  convertor.ToString(vals[2]),
+			F78:  convertor.ToString(vals[3]),
+			F72:  convertor.ToString(vals[4]),
+			F66:  convertor.ToString(vals[5]),
+			F184: convertor.ToString(vals[6]),
+			F87:  convertor.ToString(vals[7]),
+			F81:  convertor.ToString(vals[8]),
+			F75:  convertor.ToString(vals[9]),
+			F69:  convertor.ToString(vals[10]),
+			F2:   convertor.ToString(vals[11]),
+			F3:   convertor.ToString(vals[12]),
+		})
+	}
+	return hisData, nil
+}
+
+// eastMoneyFlowSecID 把内部代码转成东财资金流 secid（市场.代码）。
+func eastMoneyFlowSecID(stockCode string) string {
+	stockCode = ConvertStockCodeToTushareCode(stockCode)
+	if stockCode == "" {
+		return ""
+	}
+	if strutil.ContainsAny(stockCode, []string{"."}) {
+		stockCode = strutil.ReplaceWithMap(stockCode, map[string]string{
+			"SH": "1",
+			"sh": "1",
+			"SZ": "0",
+			"sz": "0",
+			"BJ": "0",
+			"bj": "0",
+		})
+	} else {
+		if strutil.HasPrefixAny(stockCode, []string{"60", "688"}) {
+			stockCode = stockCode + ".1"
+		} else {
+			stockCode = stockCode + ".0"
 		}
 	}
-
-	return hisData
-
+	if strutil.ContainsAny(stockCode, []string{"."}) {
+		parts := strings.Split(stockCode, ".")
+		if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+			return ""
+		}
+		stockCode = parts[1] + "." + parts[0]
+	}
+	return stockCode
 }
 
 // GetStockMoneyData 获取个股资金流数据

@@ -14,6 +14,8 @@ import (
 	"go-stock/backend/logger"
 	"go-stock/backend/models"
 	"go-stock/backend/stockcode"
+
+	"gorm.io/gorm/clause"
 )
 
 // sectorRankCache 板块涨幅排名缓存（每日更新一次）
@@ -23,11 +25,13 @@ var sectorRankCache struct {
 	ranks map[string]int // 板块名称 -> 涨幅排名（1-based）
 }
 
-// fetchSectorRank 从东财获取板块涨幅排名（行业+概念）
-// 返回 map[板块名称]排名（1-based，涨幅越高排名越前）
+// fetchSectorRank 取板块涨幅排名（行业+概念合并榜，涨跌幅降序）。
+// 读取顺序：内存缓存 → khunter_sector_ranks 表（当天已落库直接用）→ 东财 clist（每天 1 次）→ 落库。
+// 返回 map[板块名称]排名（1-based，涨幅越高排名越前）。
 func fetchSectorRank() map[string]int {
+	today := time.Now().Format("2006-01-02")
 	sectorRankCache.RLock()
-	if sectorRankCache.date == time.Now().Format("2006-01-02") && sectorRankCache.ranks != nil {
+	if sectorRankCache.date == today && sectorRankCache.ranks != nil {
 		defer sectorRankCache.RUnlock()
 		return sectorRankCache.ranks
 	}
@@ -36,12 +40,31 @@ func fetchSectorRank() map[string]int {
 	sectorRankCache.Lock()
 	defer sectorRankCache.Unlock()
 
-	// 双重检查
-	if sectorRankCache.date == time.Now().Format("2006-01-02") && sectorRankCache.ranks != nil {
+	// double-check
+	if sectorRankCache.date == today && sectorRankCache.ranks != nil {
 		return sectorRankCache.ranks
 	}
 
+	// 1) 读库：当天已落库直接用，不打限流接口（重启安全）
+	var rows []models.KhunterSectorRank
+	if err := db.Dao.Where("date = ?", today).Find(&rows).Error; err == nil && len(rows) > 0 {
+		ranks := make(map[string]int, len(rows))
+		for _, r := range rows {
+			ranks[r.Name] = r.Rank
+		}
+		sectorRankCache.date = today
+		sectorRankCache.ranks = ranks
+		return ranks
+	}
+
+	// 2) 东财 clist：每天 1 次请求
+	type rankRow struct {
+		Name      string
+		Rank      int
+		PctChange float64
+	}
 	ranks := make(map[string]int)
+	var all []rankRow
 	// 行业板块 fs=m:90+s:4，概念板块 fs=m:90+t:3
 	for _, fs := range []string{"m:90+s:4", "m:90+t:3"} {
 		url := fmt.Sprintf("https://push2.eastmoney.com/api/qt/clist/get?pn=1&pz=500&po=1&np=1&fltt=2&invt=2&fid=f3&fs=%s&fields=f12,f14,f3", fs)
@@ -75,13 +98,32 @@ func fetchSectorRank() map[string]int {
 			return result.Data.Diff[i].F3 > result.Data.Diff[j].F3
 		})
 		for i, item := range result.Data.Diff {
-			if item.F14 != "" {
-				ranks[item.F14] = i + 1 // 1-based 排名
+			if item.F14 == "" {
+				continue
 			}
+			ranks[item.F14] = i + 1 // 1-based 排名
+			all = append(all, rankRow{Name: item.F14, Rank: i + 1, PctChange: item.F3})
 		}
 	}
 
-	sectorRankCache.date = time.Now().Format("2006-01-02")
+	// 3) 落库（幂等 upsert），重启后走读库路径
+	if len(all) > 0 {
+		now := time.Now()
+		rows := make([]models.KhunterSectorRank, 0, len(all))
+		for _, r := range all {
+			rows = append(rows, models.KhunterSectorRank{
+				Date: today, Name: r.Name, Rank: r.Rank, PctChange: r.PctChange, CreatedAt: now,
+			})
+		}
+		if err := db.Dao.Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "date"}, {Name: "name"}},
+			DoUpdates: clause.AssignmentColumns([]string{"rank", "pct_change"}),
+		}).Create(&rows).Error; err != nil {
+			logger.SugaredLogger.Warnf("khunter 板块涨幅排名落库失败: %v", err)
+		}
+	}
+
+	sectorRankCache.date = today
 	sectorRankCache.ranks = ranks
 	logger.SugaredLogger.Infof("khunter 板块涨幅排名更新: %d 个板块", len(ranks))
 	return ranks

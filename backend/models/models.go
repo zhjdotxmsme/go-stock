@@ -1779,6 +1779,20 @@ type ConceptFundFlowPoint struct {
 	NetInflow int64  `json:"netInflow"`
 }
 
+// HolidayCalendar A股节假日/调休补班日历：timor.tech 年表接口按年拉取一次后逐日落库，
+// 重启与逐日判断直接读库，避免反复请求限流接口（timor.tech 单日接口有 429 限流）。
+// IsHoliday: true=法定节假日（休市），false=调休补班日（上班）；普通周末/工作日不落库，
+// 由本地周末判断兜底（与节假日年表内存结构同口径）。
+type HolidayCalendar struct {
+	ID        uint      `gorm:"primarykey" json:"id"`
+	Date      string    `gorm:"size:10;uniqueIndex:idx_holiday_cal_date" json:"date"` // 2006-01-02
+	IsHoliday bool      `json:"isHoliday"`
+	Name      string    `gorm:"size:50" json:"name"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+func (HolidayCalendar) TableName() string { return "holiday_calendar" }
+
 // HoldingsDailySummary 持仓 AI 每日总结，一天一份（重新生成覆盖当天）
 type HoldingsDailySummary struct {
 	ID               uint      `json:"id" gorm:"primarykey"`

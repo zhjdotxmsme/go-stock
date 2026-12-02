@@ -485,18 +485,24 @@ func runLivePipeline(ctx context.Context, repo *Repo, tradeDate string, now time
 			return res, err
 		}
 	} else {
-		// 4. 候选池数据预取（限流在 sync 函数内）
-		if _, err := SyncMoneyFlow(ctx, candidates); err != nil {
+		// 4. 候选池数据预取（限流在 sync 函数内）。资金流补到回看起点，
+		// 评分只用近 5 日，但历史研究要能按交易日回读，不能停在东财默认的 120 日窗口。
+		if _, err := SyncMoneyFlow(ctx, candidates, tradeDate); err != nil {
 			logger.SugaredLogger.Warnf("khunter 资金流同步中断: %v", err)
 		}
 		if _, err := SyncEvents(ctx, candidates); err != nil {
 			logger.SugaredLogger.Warnf("khunter 事件同步中断: %v", err)
 		}
 
-		// 5. 先落时点快照再评分
+		// 5. 先落时点快照再评分。资金流一次批量取回（逐股查询是 N 次 SQLite 往返）。
 		snapDate := snapshotAvailableDate(tradeDate, now)
+		flowsByCode, flowErr := repo.GetMoneyFlowBatchAsOf(candidates, tradeDate, 5)
+		if flowErr != nil {
+			logger.SugaredLogger.Warnf("khunter 资金流批量读取失败 %s: %v", tradeDate, flowErr)
+			flowsByCode = map[string][]models.KhunterMoneyFlowDaily{}
+		}
 		for _, code := range candidates {
-			flows, _ := repo.GetMoneyFlowAsOf(code, tradeDate, 5)
+			flows := flowsByCode[code]
 			events, evErr := repo.GetActiveEvents(code, tradeDate)
 			fund := FetchAndSnapshotFundamental(repo, code, snapDate)
 			sectors := fetchAndSnapshotSectorInputs(repo, code, snapDate)
@@ -686,6 +692,18 @@ func runLivePipeline(ctx context.Context, repo *Repo, tradeDate string, now time
 	// 9. 退出引擎：对持仓中交易按真实 K 线评估止损、突破失败、1R 锁盈与到期退出。
 	if len(holdings) > 0 && len(tradeDates) > 0 {
 		ProcessHoldingsForDate(ctx, repo, tradeDate, tradeDates, riskCfg, holdings)
+	}
+
+	// 候选已在评分前补齐。这里用固定请求预算把全市场资金流历史往回看起点推，
+	// 已覆盖的不打接口；预算用尽下次流水线接着补。
+	market := make([]string, 0, len(stocks))
+	for _, s := range stocks {
+		market = append(market, s.Code)
+	}
+	if n, left, berr := BackfillMoneyFlow(ctx, market, tradeDate, moneyFlowBackfillBudget); berr != nil {
+		logger.SugaredLogger.Warnf("khunter 资金流历史补齐中断: 已覆盖 %d 只，仍缺 %d 只: %v", n, left, berr)
+	} else if left > 0 {
+		logger.SugaredLogger.Infof("khunter 资金流历史补齐: 已覆盖 %d 只，仍缺 %d 只", n, left)
 	}
 	return res, nil
 }

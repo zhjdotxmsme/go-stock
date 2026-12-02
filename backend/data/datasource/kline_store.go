@@ -2,6 +2,7 @@ package datasource
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"go-stock/backend/util/timeutil"
 
 	"github.com/go-resty/resty/v2"
+	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
 
@@ -397,11 +399,25 @@ func prefetchHolidays(dates []time.Time) {
 }
 
 // isHoliday checks if a given date is a holiday using the holiday tool API.
+// 读取顺序：内存缓存 → holiday_calendar 表（年表按年落库，重启不打限流接口）→ 单日接口（结果落库）。
 func isHoliday(date time.Time) bool {
 	dateStr := date.Format("2006-01-02")
 
 	if v, ok := holidayCache.Load(dateStr); ok {
 		return v.(bool)
+	}
+
+	// 读库：节假日年表已按年落库（data/holiday_cache 同一张表），逐日判断不再请求外部 API
+	if db.Dao != nil {
+		var row models.HolidayCalendar
+		err := db.Dao.Where("date = ?", dateStr).First(&row).Error
+		if err == nil {
+			holidayCache.Store(dateStr, row.IsHoliday)
+			return row.IsHoliday
+		}
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			logger.SugaredLogger.Warnf("节假日日历读取失败 %s: %v", dateStr, err)
+		}
 	}
 
 	apiURL := fmt.Sprintf("https://timor.tech/api/holiday/info/%s", dateStr)
@@ -421,6 +437,16 @@ func isHoliday(date time.Time) bool {
 	}
 
 	holidayCache.Store(dateStr, result.Holiday.Holiday)
+	// 单日结果落库，累积补齐年表未覆盖的日期（幂等）
+	if db.Dao != nil {
+		row := models.HolidayCalendar{Date: dateStr, IsHoliday: result.Holiday.Holiday}
+		if err := db.Dao.Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "date"}},
+			DoUpdates: clause.AssignmentColumns([]string{"is_holiday"}),
+		}).Create(&row).Error; err != nil {
+			logger.SugaredLogger.Warnf("节假日日历落库失败 %s: %v", dateStr, err)
+		}
+	}
 	return result.Holiday.Holiday
 }
 

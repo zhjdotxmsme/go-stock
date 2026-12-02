@@ -29,9 +29,11 @@ func EnsureMigrate() error {
 	return db.Dao.AutoMigrate(
 		&models.KhunterSignal{}, &models.KhunterScore{}, &models.KhunterHunting{},
 		&models.KhunterObservation{}, &models.KhunterKronosPrediction{},
-		&models.KhunterMoneyFlowDaily{}, &models.KhunterRiskLevel{}, &models.KhunterEvent{},
+		&models.KhunterMoneyFlowDaily{}, &models.KhunterMoneyFlowState{},
+		&models.KhunterRiskLevel{}, &models.KhunterEvent{},
 		&models.KhunterRunSummary{},
 		&models.KhunterResearchRecord{}, &models.KhunterFundamentalSnapshot{}, &models.KhunterSectorSnapshot{},
+		&models.KhunterSectorRank{},
 	)
 }
 
@@ -187,6 +189,66 @@ func (r *Repo) UpsertMoneyFlow(rows []models.KhunterMoneyFlowDaily) error {
 	}).Create(&rows).Error
 }
 
+// InsertMoneyFlowIgnore 只补没有的日期，不覆盖已有行。
+// 新浪是东财失败时的补缺源，两边净额口径不同，不能改掉已经落库的东财数据。
+func (r *Repo) InsertMoneyFlowIgnore(rows []models.KhunterMoneyFlowDaily) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	return db.Dao.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "code"}, {Name: "date"}},
+		DoNothing: true,
+	}).Create(&rows).Error
+}
+
+// moneyFlowCoverage 某只股票已落库的资金流区间与源数据终点。
+type moneyFlowCoverage struct {
+	oldest string
+	newest string
+	floor  string
+}
+
+// LoadMoneyFlowCoverage 一次读出全部代码的覆盖区间和回补终点。
+func (r *Repo) LoadMoneyFlowCoverage() (map[string]moneyFlowCoverage, error) {
+	type span struct {
+		Code   string
+		Oldest string
+		Newest string
+	}
+	var spans []span
+	if err := db.Dao.Model(&models.KhunterMoneyFlowDaily{}).
+		Select("code, MIN(date) AS oldest, MAX(date) AS newest").
+		Group("code").Scan(&spans).Error; err != nil {
+		return nil, err
+	}
+	out := make(map[string]moneyFlowCoverage, len(spans))
+	for _, s := range spans {
+		out[s.Code] = moneyFlowCoverage{oldest: s.Oldest, newest: s.Newest}
+	}
+	var states []models.KhunterMoneyFlowState
+	if err := db.Dao.Find(&states).Error; err != nil {
+		return nil, err
+	}
+	for _, s := range states {
+		c := out[s.Code]
+		c.floor = s.HistoryFloor
+		out[s.Code] = c
+	}
+	return out, nil
+}
+
+// SaveMoneyFlowFloor 记下源数据无法再向前的日期，避免每次流水线重复打空请求。
+func (r *Repo) SaveMoneyFlowFloor(code, floor string) error {
+	if code == "" || floor == "" {
+		return nil
+	}
+	row := models.KhunterMoneyFlowState{Code: code, HistoryFloor: floor, UpdatedAt: time.Now()}
+	return db.Dao.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "code"}},
+		DoUpdates: clause.AssignmentColumns([]string{"history_floor", "updated_at"}),
+	}).Create(&row).Error
+}
+
 // GetMoneyFlowAsOf 返回 asOfDate 及之前最近 days 天资金流，正序（日期升序）。
 // 历史时点查询：绝不返回 date > asOfDate 的行。
 func (r *Repo) GetMoneyFlowAsOf(code, asOfDate string, days int) ([]models.KhunterMoneyFlowDaily, error) {
@@ -202,6 +264,44 @@ func (r *Repo) GetMoneyFlowAsOf(code, asOfDate string, days int) ([]models.Khunt
 // GetMoneyFlow 兼容包装：按今天取最近 days 天资金流（其他调用方沿用旧入口）。
 func (r *Repo) GetMoneyFlow(code string, days int) ([]models.KhunterMoneyFlowDaily, error) {
 	return r.GetMoneyFlowAsOf(code, time.Now().Format("2006-01-02"), days)
+}
+
+// GetMoneyFlowBatchAsOf 一次查询取回多只股票的近 days 天资金流（asOfDate 及之前），
+// 按 code 分组、组内日期升序。分析中心评分循环逐股查询是 N 次往返，
+// 候选池上百只时 SQLite 单连接被占满，批量版一次往返替代。
+func (r *Repo) GetMoneyFlowBatchAsOf(codes []string, asOfDate string, days int) (map[string][]models.KhunterMoneyFlowDaily, error) {
+	out := make(map[string][]models.KhunterMoneyFlowDaily, len(codes))
+	if len(codes) == 0 {
+		return out, nil
+	}
+	// 每只股票取最近 days 天：窗口函数按 code 分组取 date 降序前 days 行。
+	// SQLite 3.25+ 支持 ROW_NUMBER；glebarez/sqlite 驱动满足。
+	type row struct {
+		models.KhunterMoneyFlowDaily
+		Rn int `gorm:"column:rn"`
+	}
+	var rows []row
+	err := db.Dao.Raw(`
+		SELECT * FROM (
+			SELECT *, ROW_NUMBER() OVER (PARTITION BY code ORDER BY date DESC) AS rn
+			FROM khunter_money_flow_daily
+			WHERE code IN ? AND date <= ?
+		) WHERE rn <= ?
+	`, codes, asOfDate, days).Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range rows {
+		out[r.Code] = append(out[r.Code], r.KhunterMoneyFlowDaily)
+	}
+	// 组内翻转为日期升序（与 GetMoneyFlowAsOf 同口径）
+	for code, list := range out {
+		for i, j := 0, len(list)-1; i < j; i, j = i+1, j-1 {
+			list[i], list[j] = list[j], list[i]
+		}
+		out[code] = list
+	}
+	return out, nil
 }
 
 func (r *Repo) SaveHunting(h *models.KhunterHunting) error {
@@ -309,7 +409,7 @@ func (r *Repo) SaveRiskLevel(rl *models.KhunterRiskLevel) error {
 	return db.Dao.Clauses(clause.OnConflict{
 		Columns: []clause.Column{{Name: "date"}},
 		DoUpdates: clause.AssignmentColumns([]string{
-			"level", "score", "reason", "updated_at",
+			"var1d", "var5d", "level", "position_limit", "score_extra",
 		}),
 	}).Create(rl).Error
 }
@@ -421,10 +521,10 @@ func (r *Repo) SaveHuntingReview(h *models.KhunterHunting) error {
 	}
 	return db.Dao.Model(&models.KhunterHunting{}).Where("id = ?", h.ID).
 		Updates(map[string]any{
-			"return_t1":  h.ReturnT1,
-			"return3_d":  h.Return3D,
-			"return5_d":  h.Return5D,
-			"reviewed":   h.Reviewed,
+			"return_t1": h.ReturnT1,
+			"return3_d": h.Return3D,
+			"return5_d": h.Return5D,
+			"reviewed":  h.Reviewed,
 		}).Error
 }
 

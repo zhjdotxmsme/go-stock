@@ -95,8 +95,14 @@ func runResearchPipeline(ctx context.Context, repo *Repo, tradeDate string, now 
 
 	scores := make([]models.KhunterScore, 0, len(candidates))
 	notBacktestable := []string{}
+	// 资金流一次批量取回（逐股查询是 N 次 SQLite 往返）
+	flowsByCode, flowErr := repo.GetMoneyFlowBatchAsOf(candidates, tradeDate, 5)
+	if flowErr != nil {
+		logger.SugaredLogger.Warnf("khunter 研究运行资金流批量读取失败 %s: %v", tradeDate, flowErr)
+		flowsByCode = map[string][]models.KhunterMoneyFlowDaily{}
+	}
 	for _, code := range candidates {
-		flows, _ := repo.GetMoneyFlowAsOf(code, tradeDate, 5)
+		flows := flowsByCode[code]
 		events, evErr := repo.GetActiveEvents(code, tradeDate)
 		// 只读时点快照：缺基本面或板块快照 → 标记不可回测，绝不用最新值替代
 		fund, fundErr := loadFundamentalAsOf(repo, code, tradeDate)

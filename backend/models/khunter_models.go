@@ -120,23 +120,39 @@ type KhunterKronosPrediction struct {
 
 func (KhunterKronosPrediction) TableName() string { return "khunter_kronos_predictions" }
 
-// KhunterMoneyFlowDaily 资金流历史落库
+// KhunterMoneyFlowDaily 资金流历史落库。按日保留源接口能给出的区间（默认回看约 5 年），
+// 不只存评分用的近 5 日；超大单/中单占比、收盘价、涨跌幅一并留下，避免回补时丢掉已拉到的字段。
 type KhunterMoneyFlowDaily struct {
-	ID         uint    `gorm:"primarykey"`
-	Code       string  `gorm:"size:20;index:idx_khmf_code_date,unique"`
-	Date       string  `gorm:"size:10;index:idx_khmf_code_date,unique"`
-	MainNet    float64 // 主力净额（元）
-	MainRatio  float64 // 主力净占比（%）
-	SuperLgNet float64 // 超大单净额
-	LgNet      float64 // 大单净额
-	LgNetRatio float64 // 大单净占比（%）
-	MdNet      float64
-	SmNet      float64 // 小单净额
-	SmNetRatio float64 // 小单净占比（%）
-	CreatedAt  time.Time
+	ID           uint    `gorm:"primarykey"`
+	Code         string  `gorm:"size:20;index:idx_khmf_code_date,unique"`
+	Date         string  `gorm:"size:10;index:idx_khmf_code_date,unique"`
+	MainNet      float64 // 主力净额（元）
+	MainRatio    float64 // 主力净占比（%）
+	SuperLgNet   float64 // 超大单净额
+	SuperLgRatio float64 // 超大单净占比（%）
+	LgNet        float64 // 大单净额
+	LgNetRatio   float64 // 大单净占比（%）
+	MdNet        float64 // 中单净额
+	MdRatio      float64 // 中单净占比（%）
+	SmNet        float64 // 小单净额
+	SmNetRatio   float64 // 小单净占比（%）
+	Close        float64 // 当日收盘价
+	PctChg       float64 // 涨跌幅（%）
+	CreatedAt    time.Time
 }
 
 func (KhunterMoneyFlowDaily) TableName() string { return "khunter_money_flow_daily" }
+
+// KhunterMoneyFlowState 个股资金流回补进度。HistoryFloor 非空表示源数据到此为止，
+// 更早的日期不再请求；尾部是否补齐由日表 MAX(date) 判断，不写在这里。
+type KhunterMoneyFlowState struct {
+	ID           uint   `gorm:"primarykey"`
+	Code         string `gorm:"size:20;uniqueIndex"`
+	HistoryFloor string `gorm:"size:10"`
+	UpdatedAt    time.Time
+}
+
+func (KhunterMoneyFlowState) TableName() string { return "khunter_money_flow_state" }
 
 // KhunterRunSummary 每次流水线运行的持久化汇总；同日重跑覆盖更新。
 type KhunterRunSummary struct {
@@ -231,3 +247,16 @@ type KhunterSectorSnapshot struct {
 }
 
 func (KhunterSectorSnapshot) TableName() string { return "khunter_sector_snapshots" }
+
+// KhunterSectorRank 板块当日涨幅排名：东财 clist 行业+概念榜单按天拉取一次后落库。
+// 排名供板块维度加分（前 20 名 +50）；落库避免重启后重复请求限流接口，也保留历史排名。
+type KhunterSectorRank struct {
+	ID        uint      `gorm:"primarykey" json:"id"`
+	Date      string    `gorm:"size:10;uniqueIndex:idx_ksr_date_name,priority:1" json:"date"` // 2006-01-02
+	Name      string    `gorm:"size:50;uniqueIndex:idx_ksr_date_name,priority:2" json:"name"`
+	Rank      int       `json:"rank"` // 涨幅排名（1-based，涨跌幅降序）
+	PctChange float64   `json:"pctChange"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+func (KhunterSectorRank) TableName() string { return "khunter_sector_ranks" }

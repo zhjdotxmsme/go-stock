@@ -119,6 +119,7 @@ func emHTTP11Client(hostURL string, timeout time.Duration) *resty.Client {
 		return c
 	}
 	tr := &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
 		DialContext:           (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
 		TLSClientConfig:       &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12},
 		DisableCompression:    true,
@@ -127,7 +128,7 @@ func emHTTP11Client(hostURL string, timeout time.Duration) *resty.Client {
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   10 * time.Second,
 		ResponseHeaderTimeout: 30 * time.Second,
-		ForceAttemptHTTP2:   false,
+		ForceAttemptHTTP2:     false,
 	}
 	client := resty.NewWithClient(&http.Client{Transport: tr, Timeout: timeout}).
 		SetTimeout(timeout).
