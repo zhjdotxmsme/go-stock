@@ -359,18 +359,39 @@ func TestFallbackToReadyTradeDateRollsBack(t *testing.T) {
 	}
 }
 
-// 存在未完成同步任务时所有日期被同一批任务阻断，回退无意义：
-// 必须保持原日期，走"确认跳过"诊断（等待同步完成后下一触发再确认）。
-func TestFallbackKeepsDateWhenSyncTasksActive(t *testing.T) {
+// 目标日未就绪但存在在途同步任务时，候选旧日期只要自身断点覆盖率达标就应回退：
+// workers 补的是最近几天的尾部，历史日期早已覆盖，不应被全局计数卡住
+// （2026-11-24 failed=3 卡全天确认的教训）。
+func TestFallbackRollsBackDespiteActiveSyncTasks(t *testing.T) {
 	now := time.Now()
 	readyDay := timeutil.DateStr(now.AddDate(0, 0, -3))
 	target := timeutil.DateStr(now)
 	fallbackSeed(t, readyDay)
 	seedSyncLog(t, "sz000001", "pending", readyDay)
+	seedSyncLog(t, "sz000002", "running", readyDay)
+	seedSyncLog(t, "sz000003", "failed", readyDay)
+
+	got, from := fallbackToReadyTradeDate(context.Background(), target, now)
+	if got != readyDay || from != target {
+		t.Fatalf("在途任务不应阻断回退到就绪旧日 %s，实际 %s/%q", readyDay, got, from)
+	}
+}
+
+// 补多年历史期间所有日期覆盖率都不足（>1% 任务断点陈旧）时，找不到可确认的候选日：
+// 保持原日期，走"确认跳过"诊断，不得回退到覆盖同样不足的旧日期。
+func TestFallbackKeepsDateWhenCandidatesUnderCovered(t *testing.T) {
+	now := time.Now()
+	readyDay := timeutil.DateStr(now.AddDate(0, 0, -3))
+	target := timeutil.DateStr(now)
+	fallbackSeed(t, readyDay)
+	// 500 只达标 + 6 只断点远落后 → 500/506 = 98.8% < 99%，候选日不达标。
+	for i := range 6 {
+		seedSyncLog(t, fmt.Sprintf("sz%06d", 1+i), "done", "2020-01-02")
+	}
 
 	got, from := fallbackToReadyTradeDate(context.Background(), target, now)
 	if got != target || from != "" {
-		t.Fatalf("有未完成任务时不得回退，实际 %s/%q", got, from)
+		t.Fatalf("候选日覆盖率不足不得回退，实际 %s/%q", got, from)
 	}
 }
 

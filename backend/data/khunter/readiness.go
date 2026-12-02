@@ -44,7 +44,31 @@ func RequireConfirmationReadiness(r DataReadiness) error {
 	return fmt.Errorf("%w: %s (pending=%d running=%d failed=%d)", ErrDataNotReady, r.Reason, r.Pending, r.Running, r.Failed)
 }
 
-// ComputeDataReadiness 从日K同步日志计算 tradeDate 的就绪状态（now 供测试注入）。
+// dayCheckpointCoverage 全市场 day 任务对 tradeDate 的断点覆盖：返回 (达标数, 总数, 最旧断点)。
+// 只由 last_sync_date 决定，与全局 pending/running/failed 计数无关——workers 补的几乎
+// 总是最近几天的尾部，历史日期早已覆盖；回退搜索据此判断旧日期是否可确认。
+func dayCheckpointCoverage(ctx context.Context, tradeDate string) (covered, total int64, oldest string) {
+	var bp struct {
+		Total  int64
+		Behind int64
+		Oldest *string
+	}
+	if err := db.Dao.WithContext(ctx).Model(&models.KLineSyncLog{}).
+		Where("period = ? AND IFNULL(last_sync_date, '') <> ''", "day").
+		Select(`COUNT(*) AS total,
+			COALESCE(SUM(CASE WHEN last_sync_date < ? THEN 1 ELSE 0 END), 0) AS behind,
+			MIN(last_sync_date) AS oldest`, tradeDate).
+		Scan(&bp).Error; err != nil {
+		logger.SugaredLogger.Warnf("khunter 日K断点覆盖率统计失败: %v", err)
+		return 0, 0, ""
+	}
+	if bp.Oldest != nil {
+		oldest = *bp.Oldest
+	}
+	return bp.Total - bp.Behind, bp.Total, oldest
+}
+
+// ComputeDataReadiness 从日K同步日志计算 tradeDate 的就绪状态(now 供测试注入)。
 // 三个证据缺一不可：
 //   - day 周期同步任务无 pending/running/failed；
 //   - day 任务断点对 tradeDate 的覆盖率 ≥ readinessMinCoverage（少数长期停牌/退市
@@ -91,19 +115,7 @@ func ComputeDataReadiness(ctx context.Context, tradeDate string, now time.Time) 
 
 	// 2) LastSyncDate 断点覆盖率（按市场整体衡量，而非最小值：
 	//    个别长期停牌/退市股票的陈旧断点不应阻断全市场确认）
-	var bp struct {
-		Total  int64
-		Behind int64
-		Oldest *string
-	}
-	if err := db.Dao.WithContext(ctx).Model(&models.KLineSyncLog{}).
-		Where("period = ? AND IFNULL(last_sync_date, '') <> ''", "day").
-		Select(`COUNT(*) AS total,
-			COALESCE(SUM(CASE WHEN last_sync_date < ? THEN 1 ELSE 0 END), 0) AS behind,
-			MIN(last_sync_date) AS oldest`, tradeDate).
-		Scan(&bp).Error; err != nil {
-		logger.SugaredLogger.Warnf("khunter 日K同步断点统计失败: %v", err)
-	}
+	bpCovered, bpTotal, bpOldest := dayCheckpointCoverage(ctx, tradeDate)
 
 	// 3) 当日覆盖：本地日K存在 tradeDate 的K线
 	var covered int64
@@ -116,19 +128,14 @@ func ComputeDataReadiness(ctx context.Context, tradeDate string, now time.Time) 
 		blockers = append(blockers, fmt.Sprintf("存在未完成的日K同步任务(pending=%d running=%d failed=%d)", r.Pending, r.Running, r.Failed))
 	}
 	switch {
-	case bp.Total == 0:
+	case bpTotal == 0:
 		blockers = append(blockers, "无日K同步断点记录（kline_sync 尚未成功跑完过一单）")
 	default:
-		covered := bp.Total - bp.Behind
-		ratio := float64(covered) / float64(bp.Total)
+		ratio := float64(bpCovered) / float64(bpTotal)
 		if ratio < readinessMinCoverage {
-			oldest := ""
-			if bp.Oldest != nil {
-				oldest = *bp.Oldest
-			}
 			blockers = append(blockers, fmt.Sprintf(
 				"日K同步断点未覆盖 %s：仅 %d/%d 只任务断点达标（覆盖率 %.1f%%，最旧断点 %s），请重跑日K同步补尾部",
-				tradeDate, covered, bp.Total, ratio*100, oldest))
+				tradeDate, bpCovered, bpTotal, ratio*100, bpOldest))
 		}
 	}
 	if covered == 0 {
@@ -136,8 +143,8 @@ func ComputeDataReadiness(ctx context.Context, tradeDate string, now time.Time) 
 	}
 	if len(blockers) == 0 {
 		r.Completed = true
-		if bp.Total > 0 {
-			r.Reason = fmt.Sprintf("日K同步已完成（断点覆盖 %d/%d）", bp.Total-bp.Behind, bp.Total)
+		if bpTotal > 0 {
+			r.Reason = fmt.Sprintf("日K同步已完成（断点覆盖 %d/%d）", bpCovered, bpTotal)
 		} else {
 			r.Reason = "日K同步已完成"
 		}

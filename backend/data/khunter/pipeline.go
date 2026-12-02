@@ -115,25 +115,25 @@ func resolveTradeDate(tradeDate string) string {
 // fallbackToReadyTradeDate 目标日日K未就绪时，回退到最近一个就绪的市场交易日。
 // 盘中手动运行常指向当日（分析中心日期选择器自动带最近观察日），而当日的 bar
 // 要收盘同步后才存在，确认必然整体跳过、用户看到的永远是"跑不出数据"；回退让
-// 这类运行落在最近可确认的交易日正常出结果。存在未完成同步任务时所有日期都被
-// 同一批任务阻断，回退无意义，保持原日期走"确认跳过"诊断。研究模式不经过此函数。
+// 这类运行落在最近可确认的交易日正常出结果。候选日只看该日自己的断点覆盖率，
+// 忽略全局 pending/running/failed 计数：workers 补的几乎总是最近几天的尾部，
+// 历史日期早已覆盖，不应被同一批在途任务阻断（2026-11-24 failed=3 卡全天确认的
+// 教训）。补多年历史期间所有日期覆盖率都不足时，自然找不到候选，保持原日期走
+// "确认跳过"诊断。研究模式不经过此函数。
 // 返回 (实际运行日, 回退来源日)；未回退时来源为空。
 func fallbackToReadyTradeDate(ctx context.Context, tradeDate string, now time.Time) (string, string) {
 	if db.Dao == nil || tradeDate == "" {
 		return tradeDate, ""
 	}
-	r := ComputeDataReadiness(ctx, tradeDate, now)
-	if r.Completed {
-		return tradeDate, ""
-	}
-	if r.Pending > 0 || r.Running > 0 || r.Failed > 0 {
+	if r := ComputeDataReadiness(ctx, tradeDate, now); r.Completed {
 		return tradeDate, ""
 	}
 	for _, d := range datasource.NewKLineStore().RecentMarketTradeDates(ctx, 45, 500, 10) {
 		if d >= tradeDate {
 			continue
 		}
-		if rr := ComputeDataReadiness(ctx, d, now); rr.Completed {
+		if covered, total, _ := dayCheckpointCoverage(ctx, d); total > 0 &&
+			float64(covered)/float64(total) >= readinessMinCoverage {
 			return d, tradeDate
 		}
 	}
