@@ -13,7 +13,9 @@ import (
 
 type Settings struct {
 	gorm.Model
-	TushareToken    string `json:"tushareToken"`
+	TushareToken            string `json:"tushareToken"`
+	// TushareHistoryAdjusted 为 true 时用 pro_bar(qfq) 并配合历史同步 adjusted=true；120 积分请保持 false 走 daily。
+	TushareHistoryAdjusted bool `json:"tushareHistoryAdjusted" gorm:"column:tushare_history_adjusted"`
 	LocalPushEnable bool   `json:"localPushEnable"`
 	DingPushEnable  bool   `json:"dingPushEnable"`
 	DingRobot       string `json:"dingRobot"`
@@ -179,6 +181,7 @@ func UpdateConfig(s *SettingConfig) string {
 			"refresh_interval":           s.RefreshInterval,
 			"open_ai_enable":             s.OpenAiEnable,
 			"tushare_token":              s.TushareToken,
+			"tushare_history_adjusted":   s.TushareHistoryAdjusted,
 			"prompt":                     s.Prompt,
 			"check_update":               s.CheckUpdate,
 			"update_channel":             s.UpdateChannel,

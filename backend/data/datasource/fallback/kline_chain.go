@@ -119,6 +119,7 @@ func (p *EastMoneyKLineProvider) GetKLineBefore(ctx context.Context, code string
 
 // RegisterKLineChain registers all K-line providers with the router.
 func RegisterKLineChain(router *datasource.Router) {
+	router.RegisterKLineProvider(NewTushareKLineProvider())
 	router.RegisterKLineProvider(&EastMoneyKLineProvider{})
 	router.RegisterKLineProvider(NewYahooKLineProvider()) // Yahoo Finance: global stocks, indices
 }

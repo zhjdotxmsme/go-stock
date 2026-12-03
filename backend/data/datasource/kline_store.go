@@ -458,7 +458,7 @@ func isHoliday(date time.Time) bool {
 // 均以此为准，确保同一条数据只换算一次。
 func NormalizeKLineVolume(source string, raw int64) (int64, string) {
 	switch source {
-	case "eastmoney_kline":
+	case "eastmoney_kline", "tushare_kline":
 		return raw * 100, "share"
 	case "tencent_kline":
 		return raw * 100, "share"

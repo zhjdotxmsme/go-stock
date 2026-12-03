@@ -295,6 +295,7 @@ func (s *Service) StartHistoricalSync(years int) error {
 	now := time.Now()
 	startDate := now.AddDate(-years, 0, 0).Format("2006-01-02")
 	endDate := now.Format("2006-01-02")
+	syncAdjusted := history.SyncAdjustedFlag()
 
 	if n, err := history.RepairBrokenSyncTasks(ctx); err == nil && n > 0 {
 		logger.SugaredLogger.Infof("historical sync: repaired %d broken/fake-done tasks", n)
@@ -335,7 +336,7 @@ func (s *Service) StartHistoricalSync(years int) error {
 		}
 		var prior models.KLineSyncLog
 		if err := db.Dao.WithContext(ctx).
-			Where("stock_code = ? AND period = ? AND adjusted = ?", code, "day", true).
+			Where("stock_code = ? AND period = ? AND adjusted = ?", code, "day", syncAdjusted).
 			First(&prior).Error; err == nil &&
 			prior.Status == history.SyncStatusDone &&
 			prior.EndDate >= endDate && prior.StartDate <= startDate &&
@@ -343,7 +344,7 @@ func (s *Service) StartHistoricalSync(years int) error {
 			skipped++
 			continue
 		}
-		if err := history.CreateSyncTask(ctx, code, "day", startDate, endDate, true); err != nil {
+		if err := history.CreateSyncTask(ctx, code, "day", startDate, endDate, syncAdjusted); err != nil {
 			logger.SugaredLogger.Errorf("create sync task failed for %s: %v", code, err)
 			continue
 		}
@@ -540,6 +541,10 @@ func startSyncWorkers() {
 		logger.SugaredLogger.Infof("all sync workers finished, no pending tasks left")
 	}()
 }
+
+// StartSyncWorkers 拉起后台同步 workers（klinesync -codes 指定代码模式用，
+// 不走 ResumePendingSyncTasks 的启动重扫与指数补建副作用）。
+func StartSyncWorkers() { startSyncWorkers() }
 
 // syncWorkerLoop claims and executes pending sync tasks until none remain.
 func syncWorkerLoop() {

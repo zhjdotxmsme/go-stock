@@ -279,7 +279,7 @@ func (p *MootdxQuoteProvider) GetQuote(ctx context.Context, code string) (*datas
 type MootdxKLineProvider struct{}
 
 func (p *MootdxKLineProvider) Name() string                       { return "mootdx_kline" }
-func (p *MootdxKLineProvider) Priority() int                      { return 5 }
+func (p *MootdxKLineProvider) Priority() int                      { return 8 }
 func (p *MootdxKLineProvider) Available(ctx context.Context) bool { return true }
 
 func (p *MootdxKLineProvider) GetKLine(ctx context.Context, code string, period string, count int) (*datasource.KLineData, error) {

@@ -6,6 +6,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"os"
@@ -45,13 +46,6 @@ func initRouter() {
 	fallback.RegisterFreeDataSources(router)
 }
 
-func dsn(path string) string {
-	if strings.Contains(path, "?") {
-		return path
-	}
-	return path + "?_busy_timeout=10000&_journal_mode=WAL&_synchronous=NORMAL&_cache_size=-524288"
-}
-
 func countSync(status string) int64 {
 	var n int64
 	_ = db.Dao.Model(&models.KLineSyncLog{}).Where("status = ?", status).Count(&n).Error
@@ -65,13 +59,15 @@ func main() {
 	retryFailed := flag.Bool("retry-failed", false, "只重试 failed 和僵死 running，不扫描全市场、不延长已完成任务")
 	catchUp := flag.Bool("catch-up", false, "把断点或截止日早于 -through 的已完成任务重新排队，只补尾部")
 	through := flag.String("through", "", "catch-up 截止日 YYYY-MM-DD，默认今天")
+	codes := flag.String("codes", "", "只同步指定代码（逗号分隔，如 sh600519,sz000001），跳过全市场扫描")
 	flag.Parse()
 	if strings.TrimSpace(*dbPath) == "" {
 		fmt.Fprintln(os.Stderr, "必须指定 -db")
 		os.Exit(2)
 	}
 
-	db.Init(dsn(*dbPath))
+	// 传裸路径：DSN 参数统一由 db.dsnForPath 拼装（自拼会与它叠加产生双 ? 坏 DSN）。
+	db.Init(*dbPath)
 	initRouter()
 
 	svc := backtest.NewService()
@@ -93,6 +89,22 @@ func main() {
 			os.Exit(1)
 		}
 		fmt.Printf("已重新排队 %d 条 failed/僵死任务\n", n)
+	} else if strings.TrimSpace(*codes) != "" {
+		startDate := time.Now().AddDate(-*years, 0, 0).Format("2006-01-02")
+		endDate := time.Now().Format("2006-01-02")
+		adjusted := history.SyncAdjustedFlag()
+		for _, c := range strings.Split(*codes, ",") {
+			code := strings.TrimSpace(c)
+			if code == "" {
+				continue
+			}
+			if err := history.CreateSyncTask(context.Background(), code, "day", startDate, endDate, adjusted); err != nil {
+				fmt.Fprintf(os.Stderr, "create task %s: %v\n", code, err)
+				os.Exit(1)
+			}
+			fmt.Printf("已排队 %s [%s ~ %s] adjusted=%v\n", code, startDate, endDate, adjusted)
+		}
+		backtest.StartSyncWorkers()
 	} else {
 		history.PrepareSyncQueueOnStartup(func() {
 			svc.ResumePendingSyncTasks()

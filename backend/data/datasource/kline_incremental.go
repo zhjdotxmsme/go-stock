@@ -35,6 +35,24 @@ const maxKLineFetchCount = 5000
 // 除权导致 qfq 序列整体平移。正常增量补拉与库内数据同源同权，偏差应为 0。
 const adjustedShiftTolerance = 0.005
 
+// adjustedRequestCtxKey 标记本次取数请求的复权语义（调用方按该口径消费/落库）。
+type adjustedRequestCtxKey struct{}
+
+// WithAdjustedRequest 声明调用方按 adjusted 语义消费返回序列。
+// 未声明时默认 true，与既有调用方（图表/工具/回测默认前复权）行为一致。
+func WithAdjustedRequest(ctx context.Context, adjusted bool) context.Context {
+	return context.WithValue(ctx, adjustedRequestCtxKey{}, adjusted)
+}
+
+// RequestsAdjusted 报告本次请求是否要求前复权口径；未声明按 true。
+// 只能提供不复权数据的源（如 Tushare daily 未开 pro_bar）据此跳过，避免污染 qfq 序列。
+func RequestsAdjusted(ctx context.Context) bool {
+	if v, ok := ctx.Value(adjustedRequestCtxKey{}).(bool); ok {
+		return v
+	}
+	return true
+}
+
 // GetKLineIncremental 图表用日线读取：store-first + 尾部缺口增量补拉。
 // 返回值 Source 标记数据来源：store / store(stale) / <provider> / <provider>(refreshed)。
 // 仅对日线生效；其他周期直接走 GetKLine 原路径（分钟线不落库，无增量价值）。
@@ -49,10 +67,19 @@ func (r *Router) GetKLineIncremental(ctx context.Context, code, period string, l
 	}
 
 	tomorrow := timeutil.DateStr(time.Now().AddDate(0, 0, 1))
-	stored, err := globalKLineStore.QueryKLines(ctx, normalized, canonical, "1990-01-01", tomorrow, true)
+	storeAdjusted := true
+	stored, err := globalKLineStore.QueryKLines(ctx, normalized, canonical, "1990-01-01", tomorrow, storeAdjusted)
 	if err != nil {
 		logger.SugaredLogger.Warnf("kline incremental: 查询本地库失败 stock=%s err=%v，回退全量拉取", normalized, err)
 		return r.GetKLine(ctx, code, period, limit)
+	}
+	if len(stored) == 0 {
+		storeAdjusted = false
+		stored, err = globalKLineStore.QueryKLines(ctx, normalized, canonical, "1990-01-01", tomorrow, false)
+		if err != nil {
+			logger.SugaredLogger.Warnf("kline incremental: 查询不复权库失败 stock=%s err=%v，回退全量拉取", normalized, err)
+			return r.GetKLine(ctx, code, period, limit)
+		}
 	}
 	if len(stored) == 0 {
 		// 首次访问：全量拉取并落库（GetKLine 内部异步持久化），后续请求即命中增量路径。
@@ -67,7 +94,7 @@ func (r *Router) GetKLineIncremental(ctx context.Context, code, period string, l
 	}
 
 	tailCount := estimateTailCount(last, limit)
-	k, ferr := r.getKLineNoPersist(ctx, normalized, canonical, tailCount)
+	k, ferr := r.getKLineNoPersist(WithAdjustedRequest(ctx, storeAdjusted), normalized, canonical, tailCount)
 	if ferr != nil {
 		// 网络失败：库内够量就返回旧数据（明确标记 stale），不够量才把错误抛给上层 fallback 链。
 		if len(stored) >= limit {
@@ -77,11 +104,11 @@ func (r *Router) GetKLineIncremental(ctx context.Context, code, period string, l
 		return nil, ferr
 	}
 
-	incoming := BarsFromKLineData(normalized, canonical, k.Source, true, k)
-	if DetectAdjustedSeriesShift(stored, incoming, 8) {
+	incoming := BarsFromKLineData(normalized, canonical, k.Source, storeAdjusted, k)
+	if storeAdjusted && DetectAdjustedSeriesShift(stored, incoming, 8) {
 		logger.SugaredLogger.Warnf("kline incremental: 检测到前复权序列平移（除权）stock=%s last=%s，触发全量重拉覆盖", normalized, last)
 		if full, rerr := r.RefreshKLineFull(ctx, normalized, canonical, tailCount); rerr == nil {
-			bars := BarsFromKLineData(normalized, canonical, full.Source, true, full)
+			bars := BarsFromKLineData(normalized, canonical, full.Source, storeAdjusted, full)
 			if len(bars) > 0 {
 				// RefreshKLineFull 内部已同步落库覆盖
 				return storedBarsToKLineData(normalized, canonical, full.Source+"(refreshed)", bars), nil
@@ -227,7 +254,8 @@ func (r *Router) RefreshKLineFull(ctx context.Context, code, period string, extr
 		count = maxKLineFetchCount
 	}
 
-	k, err := r.getKLineNoPersist(ctx, normalized, canonical, count)
+	// 全量覆盖只服务于前复权序列平移修复，按 adjusted=true 语义取数。
+	k, err := r.getKLineNoPersist(WithAdjustedRequest(ctx, true), normalized, canonical, count)
 	if err != nil {
 		return nil, err
 	}

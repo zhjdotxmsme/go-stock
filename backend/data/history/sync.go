@@ -321,6 +321,8 @@ func syncDateRange(ctx context.Context, router *datasource.Router, store *dataso
 	if _, err := timeutil.ParseDate(endDate); err != nil {
 		return "", "", fmt.Errorf("invalid end date %q: %w", endDate, err)
 	}
+	// 落库口径由任务决定：数据源按此声明跳过无法满足口径的请求（如 daily 未复权）。
+	ctx = datasource.WithAdjustedRequest(ctx, adjusted)
 
 	cursorEnd := endDate
 	for {
