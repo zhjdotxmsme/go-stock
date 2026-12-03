@@ -24,13 +24,6 @@ import (
 	"go-stock/backend/util/timeutil"
 )
 
-func dsn(path string) string {
-	if strings.Contains(path, "?") {
-		return path
-	}
-	return path + "?_busy_timeout=10000&_journal_mode=WAL&_synchronous=NORMAL&_cache_size=-524288"
-}
-
 func main() {
 	dbPath := flag.String("db", "", "SQLite 路径（如 D:\\_installers\\go-stock\\data\\stock.db）")
 	through := flag.String("through", "", "补到该交易日 YYYY-MM-DD，默认今天")
@@ -47,7 +40,8 @@ func main() {
 		os.Exit(2)
 	}
 
-	db.Init(dsn(*dbPath))
+	// 传裸路径：DSN 参数统一由 db.dsnForPath 拼装（自拼会与它叠加产生双 ? 坏 DSN）。
+	db.Init(*dbPath)
 	if err := khunter.EnsureMigrate(); err != nil {
 		fmt.Fprintf(os.Stderr, "建表失败: %v\n", err)
 		os.Exit(1)

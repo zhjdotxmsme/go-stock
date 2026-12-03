@@ -42,9 +42,11 @@ func defaultDBPath() string {
 }
 
 // dsnForPath 为裸文件路径拼装完整 DSN。
+// 参数必须用 glebarez/modernc 驱动的 _pragma 形式（_busy_timeout 等键会被忽略，
+// 导致连接池中除首个连接外全部 busy_timeout=0，6 worker 并发写即爆 SQLITE_BUSY）。
 // busy_timeout 等为连接级参数，必须走 DSN 才能对连接池中每个新建连接生效。
 func dsnForPath(path string) string {
-	dsn := path + "?_busy_timeout=10000&_journal_mode=WAL&_synchronous=NORMAL&_cache_size=-524288"
+	dsn := path + "?_pragma=busy_timeout(10000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=cache_size(-524288)"
 	// WAL 下 deferred（驱动默认）事务若"先读后写"，升级写锁时会立即返回 busy 而不排队等待，
 	// 造成偶发写失败；immediate 在 BEGIN 时就取写锁，把冲突交给 busy_timeout 排队。
 	// 项目现有事务均为"写在前"，此项属防御性配置，也覆盖未来可能新增的"先查后写"事务。
