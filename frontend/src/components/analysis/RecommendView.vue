@@ -74,7 +74,11 @@ const forecastTitle = ref('')
 const columns: DataTableColumns<RecommendRow> = [
   { title: '代码', key: 'code', width: 96 },
   { title: '名称', key: 'name', width: 96 },
-  { title: '信号日', key: 'signalDate', width: 110 },
+  {
+    title: '信号日', key: 'signalDate', width: 110,
+    sorter: (a, b) => (a.signalDate < b.signalDate ? -1 : 1),
+    defaultSortOrder: 'descend' as const,
+  },
   { title: '状态', key: 'status', width: 80 },
   { title: '评分', key: 'score', width: 72 },
   {
@@ -90,7 +94,7 @@ const columns: DataTableColumns<RecommendRow> = [
   },
   {
     title: '综合', key: 'blendedScore', width: 80,
-    sorter: (a, b) => a.blendedScore - b.blendedScore, defaultSortOrder: 'descend' as const,
+    sorter: (a, b) => a.blendedScore - b.blendedScore,
   },
   {
     title: '操作', key: 'op', width: 150,

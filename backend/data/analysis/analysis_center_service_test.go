@@ -144,6 +144,38 @@ func TestGetRecommendationsDoesNotDropLowScoreHighFactor(t *testing.T) {
 	}
 }
 
+func TestGetRecommendationsEmptyDateReturnsAllBatchesNewestFirst(t *testing.T) {
+	setupAnalysisTestDB(t)
+	// 旧批次高分、新批次低分：空日期必须按信号日倒序，而不是按分数全局排
+	_ = db.Dao.Create(&models.KhunterObservation{
+		Code: "sh600001", Name: "旧高分", SignalDate: "2026-11-20", Status: "观察中",
+		Score: 90, DataStatus: "valid",
+	}).Error
+	_ = db.Dao.Create(&models.KhunterObservation{
+		Code: "sh600002", Name: "新低分", SignalDate: "2026-11-21", Status: "观察中",
+		Score: 10, DataStatus: "valid",
+	}).Error
+	// 已拒绝不参与推荐视图
+	_ = db.Dao.Create(&models.KhunterObservation{
+		Code: "sh600003", Name: "已拒绝", SignalDate: "2026-11-21", Status: "已拒绝",
+		Score: 99, DataStatus: "valid",
+	}).Error
+
+	rows, err := NewAnalysisCenterService().GetRecommendations("", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 2 {
+		t.Fatalf("空日期应跨批次返回全部非拒绝观察: %+v", rows)
+	}
+	if rows[0].SignalDate != "2026-11-21" || rows[0].Code != "sh600002" {
+		t.Fatalf("新推荐的必须排在前面: %+v", rows[0])
+	}
+	if rows[1].SignalDate != "2026-11-20" || rows[1].Code != "sh600001" {
+		t.Fatalf("旧批次应排在新批次之后: %+v", rows[1])
+	}
+}
+
 func TestGetForecastReturnsPersistedJSON(t *testing.T) {
 	setupAnalysisTestDB(t)
 	_ = db.Dao.Create(&models.KhunterKronosPrediction{

@@ -152,8 +152,13 @@ func NewAnalysisCenterService() *AnalysisCenterService {
 // errNoDB 门面在无数据库（移动端/启动早期）时的统一错误，禁止用空列表冒充。
 var errNoDB = errors.New("分析中心：数据库未初始化")
 
+// maxRecommendRows 全部模式（空日期）的单次返回上限，防止全量拖垮表格。
+const maxRecommendRows = 500
+
 // GetRecommendations 推荐视图：观察中/已确认候选，按混分降序。
 // 只有未降级的因子明细参与混分；降级只透出原因（HasFactor=false）。
+// tradeDate 为空=跨批次全部，按信号日倒序、批内混分降序（新推荐的在前面）；
+// 指定日期=仅该批次，按混分降序、topN 截断。
 func (s *AnalysisCenterService) GetRecommendations(tradeDate string, topN int) ([]RecommendRow, error) {
 	if db.Dao == nil {
 		return nil, errNoDB
@@ -161,14 +166,14 @@ func (s *AnalysisCenterService) GetRecommendations(tradeDate string, topN int) (
 	if topN <= 0 || topN > 100 {
 		topN = 30
 	}
+	allDates := strings.TrimSpace(tradeDate) == ""
 	q := db.Dao.Model(&models.KhunterObservation{}).
 		Where("status IN ?", []string{khunter.ObsStatusPending, khunter.ObsStatusConfirmed})
-	if strings.TrimSpace(tradeDate) != "" {
+	if allDates {
+		// 全部模式不按最新观察日收敛，历史推荐直接可见
+		q = q.Order("signal_date DESC, score DESC, code").Limit(maxRecommendRows)
+	} else {
 		q = q.Where("signal_date = ?", tradeDate)
-	} else if latest, err := latestObservationDate(); err != nil {
-		return nil, err
-	} else if latest != "" {
-		q = q.Where("signal_date = ?", latest)
 	}
 	var obs []models.KhunterObservation
 	if err := q.Order("score DESC, code").Find(&obs).Error; err != nil {
@@ -222,6 +227,21 @@ func (s *AnalysisCenterService) GetRecommendations(tradeDate string, topN int) (
 			}
 		}
 		rows = append(rows, row)
+	}
+	if allDates {
+		sort.SliceStable(rows, func(i, j int) bool {
+			if rows[i].SignalDate != rows[j].SignalDate {
+				return rows[i].SignalDate > rows[j].SignalDate
+			}
+			if rows[i].BlendedScore != rows[j].BlendedScore {
+				return rows[i].BlendedScore > rows[j].BlendedScore
+			}
+			return rows[i].Code < rows[j].Code
+		})
+		if len(rows) > maxRecommendRows {
+			rows = rows[:maxRecommendRows]
+		}
+		return rows, nil
 	}
 	sort.SliceStable(rows, func(i, j int) bool {
 		if rows[i].BlendedScore != rows[j].BlendedScore {

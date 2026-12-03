@@ -73,8 +73,9 @@ type RecommendTrackingRow struct {
 	Days        []RecommendTrackingDay `json:"days"`        // 推荐后前 days 个交易日明细
 }
 
-// GetRecommendTracking 推荐跟踪视图：指定批次（signal_date）的全部观察，
-// 对照推荐后的日线算涨跌幅。tradeDate 为空取最新观察批次；days 为逐日明细窗口。
+// GetRecommendTracking 推荐跟踪视图：对照推荐后的日线算涨跌幅。
+// tradeDate 为空=跨批次全部，按信号日倒序（新推荐的在前面）；
+// 指定日期=仅该批次；days 为逐日明细窗口。
 func (s *AnalysisCenterService) GetRecommendTracking(tradeDate string, days int) ([]RecommendTrackingRow, error) {
 	if db.Dao == nil {
 		return nil, errNoDB
@@ -83,21 +84,19 @@ func (s *AnalysisCenterService) GetRecommendTracking(tradeDate string, days int)
 		days = 10
 	}
 	tradeDate = strings.TrimSpace(tradeDate)
-	if tradeDate == "" {
-		var err error
-		tradeDate, err = latestObservationDate()
-		if err != nil {
-			return nil, err
-		}
-	}
-	if tradeDate == "" {
-		return []RecommendTrackingRow{}, nil
-	}
+	allDates := tradeDate == ""
 
 	var obs []models.KhunterObservation
-	if err := db.Dao.Where("signal_date = ?", tradeDate).
-		Order("score DESC, code").Find(&obs).Error; err != nil {
-		return nil, err
+	if allDates {
+		if err := db.Dao.Order("signal_date DESC, score DESC, code").Limit(maxRecommendRows).
+			Find(&obs).Error; err != nil {
+			return nil, err
+		}
+	} else {
+		if err := db.Dao.Where("signal_date = ?", tradeDate).
+			Order("score DESC, code").Find(&obs).Error; err != nil {
+			return nil, err
+		}
 	}
 	if len(obs) == 0 {
 		return []RecommendTrackingRow{}, nil
@@ -106,12 +105,18 @@ func (s *AnalysisCenterService) GetRecommendTracking(tradeDate string, days int)
 	// 狩猎池按 (code, signal_date) 唯一，直接按批次取，拿到实际成交价/止损价。
 	// 读取失败不阻断跟踪主视图，实际价留空。
 	var huntings []models.KhunterHunting
-	if err := db.Dao.Where("signal_date = ?", tradeDate).Find(&huntings).Error; err != nil {
-		huntings = nil
+	if allDates {
+		if err := db.Dao.Find(&huntings).Error; err != nil {
+			huntings = nil
+		}
+	} else {
+		if err := db.Dao.Where("signal_date = ?", tradeDate).Find(&huntings).Error; err != nil {
+			huntings = nil
+		}
 	}
-	entryByCode := make(map[string]models.KhunterHunting, len(huntings))
+	entryByKey := make(map[string]models.KhunterHunting, len(huntings))
 	for _, h := range huntings {
-		entryByCode[h.Code] = h
+		entryByKey[h.Code+"|"+h.SignalDate] = h
 	}
 
 	ctx := context.Background()
@@ -123,7 +128,7 @@ func (s *AnalysisCenterService) GetRecommendTracking(tradeDate string, days int)
 			Code: o.Code, Name: o.Name, SignalDate: o.SignalDate, Status: o.Status, Score: o.Score,
 			BuyRef: o.TriggerPrice, SellRef: o.SignalLow,
 		}
-		if h, ok := entryByCode[o.Code]; ok {
+		if h, ok := entryByKey[o.Code+"|"+o.SignalDate]; ok {
 			row.EntryActual = h.EntryPrice
 			row.StopActual = h.InitialStopPrice
 			row.EnterDate = h.EnterDate
@@ -135,6 +140,9 @@ func (s *AnalysisCenterService) GetRecommendTracking(tradeDate string, days int)
 		rows = append(rows, row)
 	}
 	sort.SliceStable(rows, func(i, j int) bool {
+		if rows[i].SignalDate != rows[j].SignalDate {
+			return rows[i].SignalDate > rows[j].SignalDate
+		}
 		if rows[i].Score != rows[j].Score {
 			return rows[i].Score > rows[j].Score
 		}

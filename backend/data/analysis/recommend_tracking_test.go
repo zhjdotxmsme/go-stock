@@ -160,6 +160,42 @@ func TestGetRecommendTrackingDetailWindowCaps(t *testing.T) {
 	}
 }
 
+func TestGetRecommendTrackingEmptyDateReturnsAllBatchesNewestFirst(t *testing.T) {
+	setupAnalysisTestDB(t)
+	_ = db.Dao.AutoMigrate(&models.KhunterHunting{})
+	// 同一代码出现在两个批次：狩猎池实际价必须按 (code, signal_date) 匹配，不互相串
+	_ = db.Dao.Create(&models.KhunterObservation{
+		Code: "sh600000", Name: "浦发", SignalDate: "2026-11-20", Status: "已确认",
+		Score: 80, DataStatus: "valid", TriggerPrice: 10.00, SignalLow: 9.00,
+	}).Error
+	_ = db.Dao.Create(&models.KhunterObservation{
+		Code: "sh600000", Name: "浦发", SignalDate: "2026-11-21", Status: "观察中",
+		Score: 70, DataStatus: "valid", TriggerPrice: 11.00, SignalLow: 10.00,
+	}).Error
+	_ = db.Dao.Create(&models.KhunterHunting{
+		Code: "sh600000", Name: "浦发", SignalDate: "2026-11-20", EnterDate: "2026-11-21",
+		EntryPrice: 10.10, InitialStopPrice: 9.50,
+	}).Error
+	_ = db.Dao.Create(&models.KhunterHunting{
+		Code: "sh600000", Name: "浦发", SignalDate: "2026-11-21", EnterDate: "2026-11-22",
+		EntryPrice: 11.10, InitialStopPrice: 10.50,
+	}).Error
+
+	rows, err := NewAnalysisCenterService().GetRecommendTracking("", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 2 {
+		t.Fatalf("空日期应返回全部批次: %+v", rows)
+	}
+	if rows[0].SignalDate != "2026-11-21" || rows[0].EntryActual != 11.10 {
+		t.Fatalf("新批次在前且实际价按批次匹配: %+v", rows[0])
+	}
+	if rows[1].SignalDate != "2026-11-20" || rows[1].EntryActual != 10.10 {
+		t.Fatalf("旧批次实际价不应被同代码新批次覆盖: %+v", rows[1])
+	}
+}
+
 func TestGetRecommendTrackingEmptyBatch(t *testing.T) {
 	setupAnalysisTestDB(t)
 	_ = db.Dao.AutoMigrate(&models.KhunterHunting{})
