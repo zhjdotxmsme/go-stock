@@ -18,6 +18,10 @@ func (h *AnalysisCenterHandler) GetRecommendations(tradeDate string, topN int) (
 	return h.svc.GetRecommendations(tradeDate, topN)
 }
 
+func (h *AnalysisCenterHandler) GetRecommendTracking(tradeDate string, days int) ([]analysis.RecommendTrackingRow, error) {
+	return h.svc.GetRecommendTracking(tradeDate, days)
+}
+
 func (h *AnalysisCenterHandler) GetAnalysisStatus() (analysis.AnalysisCenterStatus, error) {
 	return h.svc.GetAnalysisStatus()
 }

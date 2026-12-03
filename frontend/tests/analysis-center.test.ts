@@ -15,6 +15,7 @@ test('有因子按权重混分，无因子保持原分（与后端 round2 同口
 
 test('旧推荐 tab 并进智能流水线，未知值也回到 pipeline', () => {
   assert.equal(tabFromQuery('khunter'), 'khunter')
+  assert.equal(tabFromQuery('tracking'), 'tracking')
   assert.equal(tabFromQuery('recommend'), 'pipeline')
   assert.equal(tabFromQuery('nope'), 'pipeline')
   assert.equal(tabFromQuery(undefined), 'pipeline')

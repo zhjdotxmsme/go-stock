@@ -80,6 +80,7 @@ declare module 'vue' {
     PromptTemplateList: typeof import('./src/components/promptTemplateList.vue')['default']
     RadarChart: typeof import('./src/components/charts/RadarChart.vue')['default']
     RankTable: typeof import('./src/components/rankTable.vue')['default']
+    RecommendTrackingView: typeof import('./src/components/analysis/RecommendTrackingView.vue')['default']
     RecommendView: typeof import('./src/components/analysis/RecommendView.vue')['default']
     ResearchReport: typeof import('./src/components/researchReport.vue')['default']
     RiskBadge: typeof import('./src/components/RiskBadge.vue')['default']

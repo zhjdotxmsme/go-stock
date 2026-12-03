@@ -3,6 +3,9 @@
     <n-tab-pane name="pipeline" tab="智能流水线">
       <SmartPipeline />
     </n-tab-pane>
+    <n-tab-pane name="tracking" tab="推荐跟踪">
+      <RecommendTrackingView />
+    </n-tab-pane>
     <n-tab-pane name="khunter" tab="狩猎场">
       <KhunterPanel />
     </n-tab-pane>
@@ -19,6 +22,7 @@
 import { ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import SmartPipeline from './SmartPipeline.vue'
+import RecommendTrackingView from './RecommendTrackingView.vue'
 import KhunterPanel from '../KhunterPanel.vue'
 import ScreeningWorkbench from '../ScreeningWorkbench.vue'
 import KlineAnalysis from '../kline-analysis.vue'

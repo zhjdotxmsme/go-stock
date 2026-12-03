@@ -316,10 +316,103 @@ export namespace analysis {
 		}
 	}
 
+	export class RecommendTrackingDay {
+	    date: string;
+	    close: number;
+	    pctBuy: number;
+	    pctSell: number;
+
+	    static createFrom(source: any = {}) {
+	        return new RecommendTrackingDay(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.date = source["date"];
+	        this.close = source["close"];
+	        this.pctBuy = source["pctBuy"];
+	        this.pctSell = source["pctSell"];
+	    }
+	}
+	export class RecommendTrackingRow {
+	    code: string;
+	    name: string;
+	    signalDate: string;
+	    status: string;
+	    score: number;
+	    buyRef: number;
+	    sellRef: number;
+	    entryActual: number;
+	    stopActual: number;
+	    enterDate?: string;
+	    latestDate?: string;
+	    latestClose: number;
+	    latestPctBuy: number;
+	    maxHigh: number;
+	    minLow: number;
+	    maxPctBuy: number;
+	    minPctBuy: number;
+	    touchedBuy: boolean;
+	    brokeSell: boolean;
+	    touchedBuyDate?: string;
+	    brokeSellDate?: string;
+	    trackedDays: number;
+	    days: RecommendTrackingDay[];
+
+	    static createFrom(source: any = {}) {
+	        return new RecommendTrackingRow(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.code = source["code"];
+	        this.name = source["name"];
+	        this.signalDate = source["signalDate"];
+	        this.status = source["status"];
+	        this.score = source["score"];
+	        this.buyRef = source["buyRef"];
+	        this.sellRef = source["sellRef"];
+	        this.entryActual = source["entryActual"];
+	        this.stopActual = source["stopActual"];
+	        this.enterDate = source["enterDate"];
+	        this.latestDate = source["latestDate"];
+	        this.latestClose = source["latestClose"];
+	        this.latestPctBuy = source["latestPctBuy"];
+	        this.maxHigh = source["maxHigh"];
+	        this.minLow = source["minLow"];
+	        this.maxPctBuy = source["maxPctBuy"];
+	        this.minPctBuy = source["minPctBuy"];
+	        this.touchedBuy = source["touchedBuy"];
+	        this.brokeSell = source["brokeSell"];
+	        this.touchedBuyDate = source["touchedBuyDate"];
+	        this.brokeSellDate = source["brokeSellDate"];
+	        this.trackedDays = source["trackedDays"];
+	        this.days = this.convertValues(source["days"], RecommendTrackingDay);
+	    }
+
+	    convertValues(a: any, classs: any, asMap: boolean = false): any {
+	        if (!a) {
+	            return a;
+	        }
+	        if (a.slice && a.map) {
+	            return (a as any[]).map(elem => this.convertValues(elem, classs));
+	        } else if ("object" === typeof a) {
+	            if (asMap) {
+	                for (const key of Object.keys(a)) {
+	                    a[key] = new classs(a[key]);
+	                }
+	                return a;
+	            }
+	            return new classs(a);
+	        }
+	        return a;
+	    }
+	}
+
 }
 
 export namespace backtest {
-	
+
 	export class Result {
 	    StockCode: string;
 	    SignalDate: string;

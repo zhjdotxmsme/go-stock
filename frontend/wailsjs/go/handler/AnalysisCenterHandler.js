@@ -34,6 +34,10 @@ export function GetRecommendations(arg1, arg2) {
   return window['go']['handler']['AnalysisCenterHandler']['GetRecommendations'](arg1, arg2);
 }
 
+export function GetRecommendTracking(arg1, arg2) {
+  return window['go']['handler']['AnalysisCenterHandler']['GetRecommendTracking'](arg1, arg2);
+}
+
 export function SubmitPredictJob(arg1, arg2, arg3) {
   return window['go']['handler']['AnalysisCenterHandler']['SubmitPredictJob'](arg1, arg2, arg3);
 }

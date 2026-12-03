@@ -19,4 +19,6 @@ export function RunPipeline(arg1:string):Promise<void>;
 
 export function GetRecommendations(arg1:string,arg2:number):Promise<Array<analysis.RecommendRow>>;
 
+export function GetRecommendTracking(arg1:string,arg2:number):Promise<Array<analysis.RecommendTrackingRow>>;
+
 export function SubmitPredictJob(arg1:string,arg2:number,arg3:string):Promise<khunter.PredictJob>;

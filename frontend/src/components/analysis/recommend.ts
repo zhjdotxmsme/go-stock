@@ -1,6 +1,6 @@
 // 推荐视图纯函数：与服务端口径一致（后端 round2），便于单测。
 
-export const ANALYSIS_TABS = ['pipeline', 'khunter', 'workbench', 'kline'] as const
+export const ANALYSIS_TABS = ['pipeline', 'tracking', 'khunter', 'workbench', 'kline'] as const
 export type AnalysisTab = (typeof ANALYSIS_TABS)[number]
 
 /** Kronos ChangePct 已是百分数，不再 ×100。 */
@@ -193,4 +193,46 @@ export interface PipelineResult {
   steps: PipelineStep[]
   rows: RecommendRow[]
   status: PipelineStatus
+}
+
+/** 推荐跟踪：推荐后单日对比明细 */
+export interface RecommendTrackingDay {
+  date: string
+  close: number
+  /** (close/买入参考价-1)*100 */
+  pctBuy: number
+  /** (close/卖出参考价-1)*100 */
+  pctSell: number
+}
+
+/** 推荐跟踪行：推荐买/卖参考价 vs 后续日线实绩（读时计算，无新表） */
+export interface RecommendTrackingRow {
+  code: string
+  name: string
+  signalDate: string
+  status: string
+  score: number
+  /** 推荐买入参考价 = 观察的 TriggerPrice（信号日最高价，触及即确认买入） */
+  buyRef: number
+  /** 推荐卖出参考价 = 观察的 SignalLow（失效价，跌破=止损离场） */
+  sellRef: number
+  /** 已确认实际成交价（无确认=0） */
+  entryActual: number
+  /** 已确认实际止损价（无确认=0） */
+  stopActual: number
+  enterDate?: string
+  latestDate?: string
+  latestClose: number
+  /** 最新收盘相对买入参考价的涨跌幅 % */
+  latestPctBuy: number
+  maxHigh: number
+  minLow: number
+  maxPctBuy: number
+  minPctBuy: number
+  touchedBuy: boolean
+  brokeSell: boolean
+  touchedBuyDate?: string
+  brokeSellDate?: string
+  trackedDays: number
+  days: RecommendTrackingDay[]
 }

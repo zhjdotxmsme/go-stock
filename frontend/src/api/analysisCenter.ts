@@ -5,6 +5,7 @@
 
 import {
   GetRecommendations,
+  GetRecommendTracking,
   GetAnalysisStatus,
   GetForecast,
   SubmitPredictJob,
@@ -15,10 +16,14 @@ import {
   GetPipelineDetail,
 } from '../../wailsjs/go/handler/AnalysisCenterHandler'
 import type { khunter, analysis } from '../../wailsjs/go/models'
-import type { RecommendRow, AnalysisCenterStatus } from '../components/analysis/recommend'
+import type { RecommendRow, RecommendTrackingRow, AnalysisCenterStatus } from '../components/analysis/recommend'
 
 export async function fetchRecommendations(tradeDate = '', topN = 30): Promise<RecommendRow[]> {
   return GetRecommendations(tradeDate, topN)
+}
+
+export async function fetchRecommendTracking(tradeDate = '', days = 10): Promise<RecommendTrackingRow[]> {
+  return GetRecommendTracking(tradeDate, days)
 }
 
 export async function fetchAnalysisStatus(): Promise<AnalysisCenterStatus> {
