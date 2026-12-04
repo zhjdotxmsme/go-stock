@@ -6,6 +6,7 @@
 import {
   GetRecommendations,
   GetRecommendTracking,
+  GetRecommendStats,
   GetAnalysisStatus,
   GetForecast,
   SubmitPredictJob,
