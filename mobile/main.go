@@ -130,6 +130,7 @@ func initDataSources() {
 	fallback.RegisterSectorChain(router)
 	fallback.RegisterSnapshotChain(router)
 	fallback.RegisterFreeDataSources(router)
+	data.ApplyDataSourceSwitches()
 }
 
 // initMCP 与桌面 initFreeStockDBMCP 一致：清理 stock-sdk，保留 free-stockdb MCP 模板（默认关）。

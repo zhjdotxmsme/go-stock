@@ -44,6 +44,7 @@ func initRouter() {
 	fallback.RegisterSectorChain(router)
 	fallback.RegisterSnapshotChain(router)
 	fallback.RegisterFreeDataSources(router)
+	data.ApplyDataSourceSwitches()
 }
 
 func countSync(status string) int64 {

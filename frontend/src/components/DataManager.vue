@@ -5,9 +5,10 @@ import {
   getSeedImportStatus, runSeedImport as runSeedImportApi, getLastSeedImportOutput,
 } from '../api/backtest'
 import { VacuumDatabase } from '../../wailsjs/go/handler/SystemHandler'
+import { fetchDataSources, saveDataSourcesEnabled } from '../api/dataSource'
 import {
   NAlert, NButton, NCard, NDataTable, NDivider,
-  NGi, NGrid, NSpin, NStatistic, NTag, NText, NFlex,
+  NGi, NGrid, NSpin, NStatistic, NTag, NText, NFlex, NSwitch,
   NInput, NInputNumber, NPopconfirm, NIcon, NEmpty, NCode,
   NCollapse, NCollapseItem, NPagination, NProgress, NDatePicker,
 } from 'naive-ui'
@@ -287,16 +288,112 @@ async function runVacuum() {
   }
 }
 
+// ── 数据源开关与健康度 ──
+const dsLoading = ref(false)
+const dsSources = ref([])
+const dsSaving = ref(false)
+let dsTimer
+
+async function loadSources() {
+  try {
+    dsSources.value = await fetchDataSources()
+  } catch (e) {
+    // 静默：健康度轮询失败不打扰用户
+    console.warn('load data sources failed', e)
+  }
+}
+
+async function toggleSource(row, enabled) {
+  row.enabled = enabled
+  await persistSources()
+}
+
+async function persistSources() {
+  dsSaving.value = true
+  try {
+    const enabled = dsSources.value.filter((s) => s.enabled).map((s) => s.name)
+    const result = await saveDataSourcesEnabled(enabled)
+    message[result.includes('成功') ? 'success' : 'error'](result)
+  } catch (e) {
+    message.error(`保存失败：${String(e)}`)
+  } finally {
+    dsSaving.value = false
+    await loadSources()
+  }
+}
+
+function healthTag(row) {
+  if (!row.enabled) return { type: 'default', label: '已关闭' }
+  if (row.health.consecFail >= 3) return { type: 'error', label: '连续失败' }
+  if (row.health.totalOK + row.health.totalFail === 0) return { type: 'default', label: '未调用' }
+  if (row.health.consecFail > 0) return { type: 'warning', label: '偶发失败' }
+  return { type: 'success', label: '正常' }
+}
+
+function successRate(row) {
+  const total = row.health.totalOK + row.health.totalFail
+  if (total === 0) return '—'
+  return `${Math.round((row.health.totalOK / total) * 100)}% (${row.health.totalOK}/${total})`
+}
+
+const dsColumns = [
+  { title: '数据源', key: 'label', width: 150 },
+  {
+    title: '类别', key: 'categories', width: 110,
+    render: (row) => row.categories.join(' / '),
+  },
+  {
+    title: '启用', key: 'enabled', width: 80,
+    render: (row) =>
+      h(NSwitch, {
+        size: 'small', value: row.enabled, loading: dsSaving.value,
+        'onUpdate:value': (v) => toggleSource(row, v),
+      }),
+  },
+  {
+    title: '健康', key: 'health', width: 100,
+    render: (row) => {
+      const tag = healthTag(row)
+      return h(NTag, { size: 'small', type: tag.type }, { default: () => tag.label })
+    },
+  },
+  {
+    title: '成功率', key: 'rate', width: 130,
+    render: (row) => h(NText, { depth: 2 }, { default: () => successRate(row) }),
+  },
+  {
+    title: '连续失败', key: 'consecFail', width: 90,
+    render: (row) => h(NText, { depth: row.health.consecFail > 0 ? 1 : 3 }, { default: () => String(row.health.consecFail) }),
+  },
+  {
+    title: '平均延迟', key: 'avgLatencyMs', width: 90,
+    render: (row) =>
+      h(NText, { depth: 2 }, { default: () => (row.health.totalOK + row.health.totalFail > 0 ? `${row.health.avgLatencyMs}ms` : '—') }),
+  },
+  {
+    title: '最近成功', key: 'lastOK', width: 110,
+    render: (row) => h(NText, { depth: 3 }, { default: () => row.health.lastOK || '—' }),
+  },
+  {
+    title: '最近错误', key: 'lastErr', ellipsis: { tooltip: true },
+    render: (row) =>
+      h(NText, { depth: row.health.lastErr ? 1 : 3 }, { default: () => row.health.lastErr || '—' }),
+  },
+]
+
 // ── Lifecycle ──
 onMounted(() => {
   refreshProgress()
   loadSeedStatus()
   loadHistory()
+  loadSources()
+  dsTimer = window.setInterval(loadSources, 30000)
 })
 
 onUnmounted(() => {
   disposed = true
   if (progressTimer) clearTimeout(progressTimer)
+  if (dsTimer) clearInterval(dsTimer)
 })
 </script>
 
@@ -382,6 +479,25 @@ onUnmounted(() => {
         <n-text v-if="vacuumResult" depth="2">{{ vacuumResult }}</n-text>
         <n-text v-else depth="3">回收已删除数据占用的磁盘空间；每天 02:00 自动清理历史大表后，文件体积不会自动缩小，需手动压缩。</n-text>
       </n-flex>
+    </n-card>
+
+    <!-- 数据源管理 -->
+    <n-card title="数据源管理" size="small" style="margin-top: 16px">
+      <template #header-extra>
+        <n-flex align="center" :size="12">
+          <n-text depth="3" style="font-size: 12px">开关立即生效；健康度每 30 秒刷新</n-text>
+          <n-button size="small" :loading="dsLoading" @click="loadSources()">刷新</n-button>
+        </n-flex>
+      </template>
+      <n-data-table
+        :columns="dsColumns"
+        :data="dsSources"
+        :bordered="true"
+        :single-line="false"
+        size="small"
+        :loading="dsLoading"
+        :max-height="360"
+      />
     </n-card>
 
     <n-divider />

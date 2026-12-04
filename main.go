@@ -95,6 +95,7 @@ func initDataSources() {
 	fallback.RegisterSectorChain(router)
 	fallback.RegisterSnapshotChain(router)
 	fallback.RegisterFreeDataSources(router)
+	data.ApplyDataSourceSwitches()
 
 	log.SugaredLogger.Info("data source router initialized with fallback chains")
 }
@@ -278,6 +279,7 @@ func main() {
 			app.newsHandler,
 			app.khunterHandler,
 			app.analysisCenterHandler,
+			app.dataSourceHandler,
 		},
 		// Windows platform specific options
 		Windows: &windows.Options{

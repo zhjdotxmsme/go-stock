@@ -43,6 +43,7 @@ type App struct {
 	stockChangeHandler    *handler.StockChangeHandler
 	khunterHandler        *handler.KhunterHandler
 	analysisCenterHandler *handler.AnalysisCenterHandler
+	dataSourceHandler     *handler.DataSourceHandler
 }
 
 // NewApp creates a new App application struct
@@ -86,6 +87,7 @@ func NewApp() *App {
 	app.stockChangeHandler = handler.NewDefaultStockChangeHandler(func() context.Context { return app.ctx })
 	app.khunterHandler = handler.NewKhunterHandler(emit)
 	app.analysisCenterHandler = handler.NewAnalysisCenterHandler()
+	app.dataSourceHandler = handler.NewDataSourceHandler()
 	return app
 }
 

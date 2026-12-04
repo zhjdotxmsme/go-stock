@@ -164,7 +164,15 @@ func (r *Router) FetchKLineNoPersistBefore(ctx context.Context, code, period str
 		if !ok {
 			continue
 		}
-		k, err := ap.GetKLineBefore(ctx, normalized, canonical, count, endDate)
+		var k *KLineData
+		err := providerCall(ap.Name(), func() error {
+			var callErr error
+			k, callErr = ap.GetKLineBefore(ctx, normalized, canonical, count, endDate)
+			return callErr
+		})
+		if errors.Is(err, ErrProviderDisabled) {
+			continue
+		}
 		if err == nil && k != nil && len(k.Bars) > 0 {
 			return k, nil
 		}

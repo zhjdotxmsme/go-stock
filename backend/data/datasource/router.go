@@ -189,9 +189,17 @@ func (r *Router) getQuoteInner(ctx context.Context, code, key string) (interface
 			logger.SugaredLogger.Debugf("datasource: %s unavailable, skipping", p.Name())
 			continue
 		}
-		data, err := callWithProviderTimeout(ctx, DataTypeQuote, func(c context.Context) (*QuoteData, error) {
-			return p.GetQuote(c, code)
+		var data *QuoteData
+		err := providerCall(p.Name(), func() error {
+			var callErr error
+			data, callErr = callWithProviderTimeout(ctx, DataTypeQuote, func(c context.Context) (*QuoteData, error) {
+				return p.GetQuote(c, code)
+			})
+			return callErr
 		})
+		if errors.Is(err, ErrProviderDisabled) {
+			continue
+		}
 		if err == nil {
 			logger.SugaredLogger.Infof("datasource: quote %s from %s", code, p.Name())
 			// Write to cache
@@ -238,9 +246,17 @@ func (r *Router) getKLineInner(ctx context.Context, code, period string, count i
 			continue
 		}
 		triedProviders = append(triedProviders, p.Name())
-		data, err := callWithProviderTimeout(ctx, DataTypeKLine, func(c context.Context) (*KLineData, error) {
-			return p.GetKLine(c, code, period, count)
+		var data *KLineData
+		err := providerCall(p.Name(), func() error {
+			var callErr error
+			data, callErr = callWithProviderTimeout(ctx, DataTypeKLine, func(c context.Context) (*KLineData, error) {
+				return p.GetKLine(c, code, period, count)
+			})
+			return callErr
 		})
+		if errors.Is(err, ErrProviderDisabled) {
+			continue
+		}
 		if err == nil {
 			data.Source = p.Name()
 			if r.cache != nil {
@@ -314,9 +330,17 @@ func (r *Router) getNewsInner(ctx context.Context, code string, count int, key s
 		if !p.Available(ctx) {
 			continue
 		}
-		data, err := callWithProviderTimeout(ctx, DataTypeNews, func(c context.Context) ([]NewsItem, error) {
-			return p.GetNews(c, code, count)
+		var data []NewsItem
+		err := providerCall(p.Name(), func() error {
+			var callErr error
+			data, callErr = callWithProviderTimeout(ctx, DataTypeNews, func(c context.Context) ([]NewsItem, error) {
+				return p.GetNews(c, code, count)
+			})
+			return callErr
 		})
+		if errors.Is(err, ErrProviderDisabled) {
+			continue
+		}
 		if err == nil {
 			if r.cache != nil {
 				_ = r.cache.Set(ctx, key, string(DataTypeNews), data, 120*time.Second)
@@ -358,9 +382,17 @@ func (r *Router) getFundamentalInner(ctx context.Context, code, key string) (int
 		if !p.Available(ctx) {
 			continue
 		}
-		data, err := callWithProviderTimeout(ctx, DataTypeFundamental, func(c context.Context) (*FundamentalData, error) {
-			return p.GetFundamental(c, code)
+		var data *FundamentalData
+		err := providerCall(p.Name(), func() error {
+			var callErr error
+			data, callErr = callWithProviderTimeout(ctx, DataTypeFundamental, func(c context.Context) (*FundamentalData, error) {
+				return p.GetFundamental(c, code)
+			})
+			return callErr
 		})
+		if errors.Is(err, ErrProviderDisabled) {
+			continue
+		}
 		if err == nil {
 			if r.cache != nil {
 				_ = r.cache.Set(ctx, key, string(DataTypeFundamental), data, 600*time.Second)
@@ -402,9 +434,17 @@ func (r *Router) getSectorInner(ctx context.Context, code, key string) (interfac
 		if !p.Available(ctx) {
 			continue
 		}
-		data, err := callWithProviderTimeout(ctx, DataTypeSector, func(c context.Context) (*SectorData, error) {
-			return p.GetSectorData(c, code)
+		var data *SectorData
+		err := providerCall(p.Name(), func() error {
+			var callErr error
+			data, callErr = callWithProviderTimeout(ctx, DataTypeSector, func(c context.Context) (*SectorData, error) {
+				return p.GetSectorData(c, code)
+			})
+			return callErr
 		})
+		if errors.Is(err, ErrProviderDisabled) {
+			continue
+		}
 		if err == nil {
 			if r.cache != nil {
 				_ = r.cache.Set(ctx, key, string(DataTypeSector), data, 300*time.Second)
@@ -460,9 +500,17 @@ func (r *Router) getSnapshotInner(ctx context.Context, code, key string) (interf
 			logger.SugaredLogger.Debugf("datasource: %s unavailable, skipping", p.Name())
 			continue
 		}
-		data, err := callWithProviderTimeout(ctx, DataTypeSnapshot, func(c context.Context) (*SnapshotData, error) {
-			return p.GetSnapshot(c, code)
+		var data *SnapshotData
+		err := providerCall(p.Name(), func() error {
+			var callErr error
+			data, callErr = callWithProviderTimeout(ctx, DataTypeSnapshot, func(c context.Context) (*SnapshotData, error) {
+				return p.GetSnapshot(c, code)
+			})
+			return callErr
 		})
+		if errors.Is(err, ErrProviderDisabled) {
+			continue
+		}
 		if err == nil {
 			logger.SugaredLogger.Infof("datasource: snapshot %s from %s", code, p.Name())
 			if r.cache != nil {
