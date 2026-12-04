@@ -26,6 +26,11 @@ func (h *AnalysisCenterHandler) GetAnalysisStatus() (analysis.AnalysisCenterStat
 	return h.svc.GetAnalysisStatus()
 }
 
+// GetRecommendStats 推荐统计分析（状态分布/因子覆盖/近30天批次/高频标的）。
+func (h *AnalysisCenterHandler) GetRecommendStats() (*analysis.RecommendStats, error) {
+	return h.svc.GetRecommendStats()
+}
+
 func (h *AnalysisCenterHandler) GetForecast(code string, signalDate string) (string, error) {
 	return h.svc.GetForecast(code, signalDate)
 }

@@ -664,3 +664,110 @@ func latestObservationDateOrEmpty() string {
 	}
 	return d
 }
+
+// ========== 推荐统计分析 ==========
+
+// RecommendStats 推荐候选统计总览（跨批次，纯 DB 聚合，不做行情回测）。
+type RecommendStats struct {
+	Total          int                  `json:"total"`
+	AvgScore       float64              `json:"avgScore"`
+	ByStatus       map[string]int       `json:"byStatus"`
+	FactorCount    int                  `json:"factorCount"`
+	FactorDegraded int                  `json:"factorDegraded"`
+	AvgFactorScore float64              `json:"avgFactorScore"`
+	Daily          []RecommendDailyStat `json:"daily"`
+	TopCodes       []RecommendCodeStat  `json:"topCodes"`
+}
+
+// RecommendDailyStat 单信号日批次聚合。
+type RecommendDailyStat struct {
+	SignalDate string  `json:"signalDate"`
+	Total      int     `json:"total"`
+	Confirmed  int     `json:"confirmed"`
+	AvgScore   float64 `json:"avgScore"`
+}
+
+// RecommendCodeStat 高频标的统计。
+type RecommendCodeStat struct {
+	Code      string  `json:"code"`
+	Name      string  `json:"name"`
+	Count     int     `json:"count"`
+	LastDate  string  `json:"lastDate"`
+	Confirmed int     `json:"confirmed"`
+	BestScore float64 `json:"bestScore"`
+}
+
+// GetRecommendStats 推荐统计：状态分布、因子覆盖、近 30 天批次、高频标的。
+func (s *AnalysisCenterService) GetRecommendStats() (*RecommendStats, error) {
+	if db.Dao == nil {
+		return nil, errNoDB
+	}
+	st := &RecommendStats{ByStatus: map[string]int{}}
+
+	// 总览与状态分布
+	var statusRows []struct {
+		Status string
+		N      int
+		Avg    float64
+	}
+	if err := db.Dao.Model(&models.KhunterObservation{}).
+		Select("status, COUNT(*) as n, IFNULL(AVG(score),0) as avg").
+		Group("status").Scan(&statusRows).Error; err != nil {
+		return nil, err
+	}
+	for _, r := range statusRows {
+		st.ByStatus[r.Status] = r.N
+		st.Total += r.N
+		st.AvgScore += r.Avg * float64(r.N)
+	}
+	if st.Total > 0 {
+		st.AvgScore = round2(st.AvgScore / float64(st.Total))
+	}
+
+	// Kronos 因子覆盖与降级
+	var f struct {
+		Count    int
+		Degraded int
+		AvgScore float64
+	}
+	if err := db.Dao.Model(&models.KhunterKronosPrediction{}).
+		Select("COUNT(*) as count, "+
+			"SUM(CASE WHEN degraded_reason <> '' THEN 1 ELSE 0 END) as degraded, "+
+			"IFNULL(AVG(CASE WHEN degraded_reason = '' THEN factor_score END),0) as avg_score").
+		Scan(&f).Error; err != nil {
+		return nil, err
+	}
+	st.FactorCount = f.Count
+	st.FactorDegraded = int(f.Degraded)
+	st.AvgFactorScore = round2(f.AvgScore)
+
+	// 近 30 天批次
+	todayT, _ := timeutil.ParseDate(timeutil.TodayStr())
+	since := timeutil.DateStr(todayT.AddDate(0, 0, -29))
+	var daily []RecommendDailyStat
+	if err := db.Dao.Model(&models.KhunterObservation{}).
+		Select("signal_date, COUNT(*) as total, "+
+			"SUM(CASE WHEN status = ? THEN 1 ELSE 0 END) as confirmed, "+
+			"IFNULL(AVG(score),0) as avg_score", khunter.ObsStatusConfirmed).
+		Where("signal_date >= ?", since).
+		Group("signal_date").Order("signal_date DESC").
+		Scan(&daily).Error; err != nil {
+		return nil, err
+	}
+	st.Daily = daily
+
+	// 高频标的 Top10
+	var top []RecommendCodeStat
+	if err := db.Dao.Model(&models.KhunterObservation{}).
+		Select("code, IFNULL(MAX(name),'') as name, COUNT(*) as count, "+
+			"MAX(signal_date) as last_date, "+
+			"SUM(CASE WHEN status = ? THEN 1 ELSE 0 END) as confirmed, "+
+			"IFNULL(MAX(score),0) as best_score", khunter.ObsStatusConfirmed).
+		Group("code").Order("count DESC, code").Limit(10).
+		Scan(&top).Error; err != nil {
+		return nil, err
+	}
+	st.TopCodes = top
+
+	return st, nil
+}

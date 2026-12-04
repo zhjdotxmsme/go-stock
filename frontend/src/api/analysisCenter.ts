@@ -16,7 +16,7 @@ import {
   GetPipelineDetail,
 } from '../../wailsjs/go/handler/AnalysisCenterHandler'
 import type { khunter, analysis } from '../../wailsjs/go/models'
-import type { RecommendRow, RecommendTrackingRow, AnalysisCenterStatus } from '../components/analysis/recommend'
+import type { RecommendRow, RecommendTrackingRow, AnalysisCenterStatus, RecommendStats } from '../components/analysis/recommend'
 
 export async function fetchRecommendations(tradeDate = '', topN = 30): Promise<RecommendRow[]> {
   return GetRecommendations(tradeDate, topN)
@@ -30,6 +30,10 @@ export async function fetchAnalysisStatus(): Promise<AnalysisCenterStatus> {
   const s = await GetAnalysisStatus()
   // 生成类的 kronosStatus 是 string，收窄为门面约定的状态联合
   return { ...s, kronosStatus: s.kronosStatus as AnalysisCenterStatus['kronosStatus'] }
+}
+
+export async function fetchRecommendStats(): Promise<RecommendStats> {
+  return GetRecommendStats()
 }
 
 export async function fetchForecast(code: string, signalDate: string): Promise<string> {

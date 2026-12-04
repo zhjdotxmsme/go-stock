@@ -21,4 +21,6 @@ export function GetRecommendations(arg1:string,arg2:number):Promise<Array<analys
 
 export function GetRecommendTracking(arg1:string,arg2:number):Promise<Array<analysis.RecommendTrackingRow>>;
 
+export function GetRecommendStats():Promise<analysis.RecommendStats>;
+
 export function SubmitPredictJob(arg1:string,arg2:number,arg3:string):Promise<khunter.PredictJob>;

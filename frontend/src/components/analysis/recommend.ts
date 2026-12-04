@@ -1,6 +1,6 @@
 // 推荐视图纯函数：与服务端口径一致（后端 round2），便于单测。
 
-export const ANALYSIS_TABS = ['pipeline', 'tracking', 'khunter', 'workbench', 'kline'] as const
+export const ANALYSIS_TABS = ['pipeline', 'tracking', 'stats', 'khunter', 'workbench', 'kline'] as const
 export type AnalysisTab = (typeof ANALYSIS_TABS)[number]
 
 /** Kronos ChangePct 已是百分数，不再 ×100。 */
@@ -87,6 +87,34 @@ export function kronosTagType(status: AnalysisCenterStatus | null): 'success' | 
 
 export type StatusTagType = 'success' | 'warning' | 'default' | 'error'
 export interface StatusTag { type: StatusTagType; label: string }
+
+/** 推荐统计分析（GetRecommendStats 返回结构）。 */
+export interface RecommendDailyStat {
+  signalDate: string
+  total: number
+  confirmed: number
+  avgScore: number
+}
+
+export interface RecommendCodeStat {
+  code: string
+  name: string
+  count: number
+  lastDate: string
+  confirmed: number
+  bestScore: number
+}
+
+export interface RecommendStats {
+  total: number
+  avgScore: number
+  byStatus: Record<string, number>
+  factorCount: number
+  factorDegraded: number
+  avgFactorScore: number
+  daily: RecommendDailyStat[]
+  topCodes: RecommendCodeStat[]
+}
 
 /** 观察状态：后端实际输出中文状态；兼容旧英文 pending/confirmed/expired。 */
 export function observationStatusView(status: string | null | undefined): StatusTag {
