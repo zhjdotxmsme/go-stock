@@ -203,36 +203,94 @@ func TestSyncMoneyFlowPagesPastDefaultWindow(t *testing.T) {
 	}
 }
 
-func TestSyncMoneyFlowStopsWhenPageDoesNotMove(t *testing.T) {
+func TestSyncMoneyFlowEndIgnoredFallsBackToSina(t *testing.T) {
 	setupTestDB(t)
-	old := moneyFlowGap
+	oldGap := moneyFlowGap
 	moneyFlowGap = 0
-	t.Cleanup(func() { moneyFlowGap = old })
+	t.Cleanup(func() { moneyFlowGap = oldGap })
+	oldDown := moneyFlowEastmoneyDown.Load()
+	moneyFlowEastmoneyDown.Store(false)
+	t.Cleanup(func() { moneyFlowEastmoneyDown.Store(oldDown) })
+	oldSina := moneyFlowSinaPage
+	t.Cleanup(func() { moneyFlowSinaPage = oldSina })
 
-	src := &cappedFlow{floor: "2020-01-01", capN: 120, ignoreEnd: true}
+	sinaCalls := 0
+	moneyFlowSinaPage = func(code string, page, num int) ([]models.StockMoneyDataHis, error) {
+		sinaCalls++
+		// 一页不足 500 条 → 新浪自然结尾，floor 应记到新浪最老一天。
+		return []models.StockMoneyDataHis{
+			{Date: "2024-01-02", F62: "10", F69: "0.4", F2: "8", F3: "0.5"},
+			{Date: "2025-06-01", F62: "10", F69: "0.4", F2: "8", F3: "0.5"},
+			{Date: "2026-12-01", F62: "10", F69: "0.4", F2: "8", F3: "0.5"},
+		}, nil
+	}
+	// 东财 ignoreEnd + 截断窗口：模拟服务端降级只回最新一段。
+	src := &cappedFlow{floor: "2024-06-01", capN: 120, ignoreEnd: true}
 	done, left, err := syncMoneyFlow(context.Background(), []string{"sz000001"}, "2026-12-01", 100, src)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(src.ends) != 2 {
-		t.Fatalf("翻页不前进时应停在 2 次请求，实际 %d %v", len(src.ends), src.ends)
+		t.Fatalf("截断应在第 2 次请求后切换新浪，实际 %d %v", len(src.ends), src.ends)
+	}
+	if sinaCalls == 0 {
+		t.Fatal("截断后应走新浪补缺")
 	}
 	if done != 1 || left != 0 {
-		t.Fatalf("探到底后应视为已覆盖，done=%d left=%d", done, left)
+		t.Fatalf("新浪兜底后应视为已覆盖，done=%d left=%d", done, left)
 	}
 	cov, err := NewRepo().LoadMoneyFlowCoverage()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cov["sz000001"].floor == "" || cov["sz000001"].newest != "2026-12-01" {
-		t.Fatalf("应记下源数据终点: %+v", cov["sz000001"])
+	got := cov["sz000001"]
+	if got.floor != "2024-01-02" || got.oldest != "2024-01-02" || got.newest != "2026-12-01" {
+		t.Fatalf("floor 应记到新浪真终点而不是东财残页: %+v", got)
 	}
-	calls := len(src.ends)
+	rows, err := NewRepo().GetMoneyFlowAsOf("sz000001", "2025-06-01", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 升序返回：窗口内应只有新浪补的 2024-01-02 与 2025-06-01（东财 120 日窗在其后）
+	if len(rows) != 2 || rows[0].Date != "2024-01-02" || rows[1].Date != "2025-06-01" {
+		t.Fatalf("新浪历史行应落库: %+v", rows)
+	}
+	eastCalls, sinaCallsBefore := len(src.ends), sinaCalls
 	if _, _, err := syncMoneyFlow(context.Background(), []string{"sz000001"}, "2026-12-01", 100, src); err != nil {
 		t.Fatal(err)
 	}
-	if len(src.ends) != calls {
-		t.Fatal("已探到底不应再请求")
+	if len(src.ends) != eastCalls || sinaCalls != sinaCallsBefore {
+		t.Fatal("已覆盖不应再请求")
+	}
+}
+
+func TestMoneyFlowEndIgnored(t *testing.T) {
+	if !moneyFlowEndIgnored("2026-08-04", []string{"2026-08-04", "2026-12-01"}) {
+		t.Fatal("返回日期不早于 prevOldest 应判为 end 被忽略")
+	}
+	if moneyFlowEndIgnored("2026-08-04", nil) {
+		t.Fatal("空页是自然结尾，不是截断")
+	}
+	if moneyFlowEndIgnored("2026-08-04", []string{"2024-01-02"}) {
+		t.Fatal("正常翻页不应判为截断")
+	}
+	if moneyFlowEndIgnored("", []string{"2026-12-01"}) {
+		t.Fatal("无既有覆盖时无从比较，不应判为截断")
+	}
+}
+
+func TestScaleMoneyFlowBudget(t *testing.T) {
+	if got := scaleMoneyFlowBudget(0, false, 5000); got != moneyFlowBackfillBudget {
+		t.Fatalf("东财正常时用涓流预算，got %d", got)
+	}
+	if got := scaleMoneyFlowBudget(40, false, 5000); got != 40 {
+		t.Fatalf("显式预算应保留，got %d", got)
+	}
+	if got := scaleMoneyFlowBudget(40, true, 5000); got != 5000+moneyFlowBackfillBudget {
+		t.Fatalf("东财降级时预算应盖住全市场，got %d", got)
+	}
+	if got := scaleMoneyFlowBudget(6000, true, 5000); got != 6000 {
+		t.Fatalf("显式大预算应保留，got %d", got)
 	}
 }
 

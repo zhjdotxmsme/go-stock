@@ -35,6 +35,9 @@ const (
 // moneyFlowGap 两次请求之间的等待。测试里可以改成 0。
 var moneyFlowGap = moneyFlowInterval
 
+// moneyFlowSinaPage 新浪资金流单页拉取，测试里可以替换。
+var moneyFlowSinaPage = data.FetchSinaMoneyFlow
+
 // moneyFlowEastmoneyDown 本进程里东财资金流已经连不上。后面的股票直接走新浪，
 // 避免每只股票都先空等一轮 EOF。
 var moneyFlowEastmoneyDown atomic.Bool
@@ -55,10 +58,21 @@ func SyncMoneyFlow(ctx context.Context, codes []string, through string) (int, er
 // BackfillMoneyFlow 在请求预算内补全市场资金流历史。优先没有记录的股票，再补只有近窗的。
 // 返回本轮新补齐的股票数、结束后仍未覆盖的股票数。
 func BackfillMoneyFlow(ctx context.Context, codes []string, through string, budget int) (int, int, error) {
+	budget = scaleMoneyFlowBudget(budget, moneyFlowEastmoneyDown.Load(), len(codes))
+	return syncMoneyFlow(ctx, codes, through, budget, nil)
+}
+
+// scaleMoneyFlowBudget 东财降级（EOF 或历史截断）后尾部刷新改走新浪，
+// 每只股票一次请求；预算按全市场给足。已覆盖的股票不打接口，预算花不完。
+// 东财正常时维持原有的涓流预算，避免每晚全市场打东财触发限流。
+func scaleMoneyFlowBudget(budget int, eastDown bool, codeCount int) int {
 	if budget <= 0 {
 		budget = moneyFlowBackfillBudget
 	}
-	return syncMoneyFlow(ctx, codes, through, budget, nil)
+	if eastDown && budget < codeCount {
+		budget = codeCount + moneyFlowBackfillBudget
+	}
+	return budget
 }
 
 func syncMoneyFlow(ctx context.Context, codes []string, through string, budget int, api moneyFlowAPI) (int, int, error) {
@@ -226,6 +240,15 @@ func syncMoneyFlowCode(ctx context.Context, api moneyFlowAPI, repo *Repo, code, 
 			return cov2, used + used2, err2
 		}
 		dates := moneyFlowDates(rows)
+		if moneyFlowEndIgnored(prevOldest, dates) {
+			// end 被忽略说明东财资金流历史已被服务端降级（只回最新一段），
+			// 继续翻页只会原地打转，还会把 floor 错记成"已探到底"。
+			// 新浪 ssl_qsfx_lscjfb 能给全史，整只股票改走新浪。
+			moneyFlowEastmoneyDown.Store(true)
+			logger.SugaredLogger.Warnf("khunter 东财资金流历史被截断 %s（end 被忽略），改新浪补缺", code)
+			cov2, used2, err2 := syncSinaMoneyFlow(ctx, repo, code, through, historyStart, cov, budget-used, priorRequests+used)
+			return cov2, used + used2, err2
+		}
 		oldest, exhausted := moneyFlowSourceExhausted(prevOldest, dates, moneyFlowPageLimit)
 		if err := storeMoneyFlow(repo, code, rows); err != nil {
 			return cov, used, err
@@ -270,7 +293,7 @@ func syncSinaMoneyFlow(ctx context.Context, repo *Repo, code, through, historySt
 			time.Sleep(moneyFlowGap)
 		}
 		used++
-		rows, err := data.FetchSinaMoneyFlow(code, page, pageSize)
+		rows, err := moneyFlowSinaPage(code, page, pageSize)
 		if err != nil {
 			return cov, used, err
 		}
@@ -414,10 +437,25 @@ func moneyFlowBackfillDone(cov moneyFlowCoverage, historyStart string) bool {
 	return historyStart != "" && cov.oldest <= historyStart
 }
 
+// moneyFlowEndIgnored 判断这一页是否说明东财忽略了 end 参数。
+// 合法翻页传入 end=dayBefore(prevOldest)，返回的日期必然早于 prevOldest；
+// 若返回的最新日期仍不早于 prevOldest，说明服务端降级（只回最新一段）。
+// dates 为空表示真探到底，不算截断。
+func moneyFlowEndIgnored(prevOldest string, dates []string) bool {
+	oldest := ""
+	for _, d := range dates {
+		if d != "" && (oldest == "" || d < oldest) {
+			oldest = d
+		}
+	}
+	return oldest != "" && prevOldest != "" && oldest >= prevOldest
+}
+
 // moneyFlowSourceExhausted 判断这一页之后还要不要继续往前翻。
-// 没有更早的日期，视为到头（end 被忽略，或源数据本身就这些）。
+// 没有更早的日期，视为源数据到头。
 // 条数很少（不足 100 且少于请求量）也视为自然结尾。
 // 正好顶在 120 这类接口上限时不能停：那是分页，不是历史终点。
+// 注意：end 被忽略（返回日期不早于 prevOldest）已在调用方按截断改走新浪，不会走到这里。
 func moneyFlowSourceExhausted(prevOldest string, dates []string, limit int) (string, bool) {
 	oldest := prevOldest
 	n := 0
