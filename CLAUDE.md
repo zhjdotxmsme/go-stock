@@ -53,6 +53,26 @@ nil pointer panic。前端表现为"点关注没任何反应"，且**取消关�
 - 部署：停 go-stock 进程后拷 `build\bin\go-stock.exe` → `D:\_installers\go-stock\`。
 - 改完必做：`go build ./... && go vet ./backend/...` + 定向测试，然后构建、部署、提交。
 
+**事故（2026-12-08 安装包跑不起来）**：`go build ./...` 检查会在**仓库根目录**生成同名
+`go-stock.exe`，部署时误拷了它而不是 `build\bin\` 下的正主。裸 `go build` 缺
+`-tags desktop,production`，wails v2 在 Windows 上把它编译成**桩程序**
+（`internal/app/app_default_windows.go`）：启动后弹 "Wails applications will not build
+without the correct build tags" 对话框，点掉后 `Run()` 直接 `return nil`——进程**静默退出**：
+info.log 断在启动 init（"window size" 是最后一条业务日志）、wails.log 无新写入、panic.log 为空，
+表现为"双击没反应"。
+
+**打包/部署检查清单**：
+- **只允许部署 `build\bin\go-stock.exe`**；根目录 `go-stock.exe` 是 IDE/`go build ./...`
+  的副产物（无 tags、~154MB），构建检查完随手删掉，防止再误拷。
+- 部署前 `go version -m <exe>` 校验：必须有 `-tags=desktop,wv2runtime.download,production`
+  和 `-ldflags="-w -s -H windowsgui"`；只有 `-trimpath` 没有 `-tags` 即为桩程序，禁止部署。
+- 快速判断：`strings <exe> | findstr "will not build"` 有命中 = 桩程序。
+- 部署后必须**启动实测**（编译通过 ≠ 能跑，同规则 1）：进程存活 ≥10s、
+  `logs/info.log` 持续滚动（行情轮询/`[FRONTEND]` 路由日志）；出现
+  `[WebView2] Environment created successfully` 即窗口已起来。
+  production 构建 wails.log 正常启动**不写**（只在绑定调用报错/WebView 故障时才有内容）。
+  装完静默退出按顺序查：info.log 断点 → panic.log → Windows 事件查看器。
+
 ## 规则 6：已知坑位速查
 
 - `hq.sinajs.cn` 的 list 为空时返回 200 + 空内容，不是错误；
