@@ -134,6 +134,7 @@ mobile/bin/
 mobile/frontend/node_modules/
 mobile/frontend/dist/
 mobile/build/android/.gradle/
+mobile/build/android/build/
 mobile/build/android/app/build/
 mobile/build/android/local.properties
 mobile/build/android/overlay.json
@@ -153,3 +154,6 @@ data/result.md
 mobile/data/
 *.syso.bak
 .worktrees/
+
+# Python 字节码缓存
+__pycache__/
